@@ -8,7 +8,9 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 3000);
+const portFlagIdx = process.argv.indexOf('--port');
+const cliPort = portFlagIdx !== -1 ? Number(process.argv[portFlagIdx + 1]) : NaN;
+const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
 const REACTOR_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
 const VALVE_COUNT = 10;
 const MAX_VALVE_TURNS = 5;
@@ -155,6 +157,13 @@ async function startServer() {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+
+  server.on('error', (err) => {
+    console.error('HTTP server error:', err);
+  });
+  wss.on('error', (err) => {
+    console.error('WebSocket server error:', err);
+  });
 
   wss.on('connection', (ws) => {
     const clientId = crypto.randomUUID().slice(0, 8);
@@ -393,6 +402,7 @@ export class ErrorOverlay extends HTMLElement {}
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
         watch: null,
       },
       appType: 'spa',

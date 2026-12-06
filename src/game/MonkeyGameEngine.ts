@@ -143,6 +143,7 @@ export class MonkeyGameEngine {
   private pPoints!: THREE.Points;
 
   private isSoftwareGl = false;
+  private resizeObserver: ResizeObserver | null = null;
   private frameId = 0;
   private disposed = false;
   private lastTimestamp = 0;
@@ -304,31 +305,57 @@ export class MonkeyGameEngine {
     return dev === 'phone' || dev === 'tablet';
   }
 
-  private detectSoftwareGl(): boolean {
-    const c = document.createElement('canvas');
-    const gl = c.getContext('webgl2') || c.getContext('webgl');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  private createSafeRenderer(): THREE.WebGLRenderer {
+    const wantAntialias = this.save.settings.quality !== 'low';
+    try {
+      return new THREE.WebGLRenderer({
+        antialias: wantAntialias,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      return new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      });
+    }
+  }
+
+  private detectRendererSoftwareGl(renderer: THREE.WebGLRenderer): boolean {
+    try {
+      const gl = renderer.getContext();
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param) || '');
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    } catch {
+      return false;
+    }
+  }
+
+  private getViewportSize(): { width: number; height: number } {
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth || 1280);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
+    return { width, height };
   }
 
   private initScene(): void {
-    this.isSoftwareGl = this.detectSoftwareGl();
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && this.save.settings.quality !== 'low',
-      powerPreference: 'high-performance',
-    });
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer = this.createSafeRenderer();
+    this.isSoftwareGl = this.detectRendererSoftwareGl(this.renderer);
+    const { width, height } = this.getViewportSize();
+    this.renderer.setSize(width, height);
     this.applyQualitySettings(this.save.settings.quality);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.xr.enabled = true;
-    this.renderer.xr.setReferenceSpaceType('local-floor');
+    try {
+      this.renderer.xr.setReferenceSpaceType('local-floor');
+    } catch {
+      // Ignore if WebXR reference space is unavailable
+    }
 
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -339,14 +366,18 @@ export class MonkeyGameEngine {
     this.scene.background = new THREE.Color(0x04070e);
     this.scene.fog = new THREE.FogExp2(0x04070e, 0.015);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    } catch {
+      // Fallback safely to scene lights if PMREM float render targets are unsupported
+    }
 
     this.playerRig = new THREE.Group();
     this.scene.add(this.playerRig);
 
-    this.camera = new THREE.PerspectiveCamera(76, window.innerWidth / window.innerHeight, 0.05, 240);
+    this.camera = new THREE.PerspectiveCamera(76, width / height, 0.05, 240);
     this.playerRig.add(this.camera);
 
     this.scene.add(new THREE.HemisphereLight(0x6e92c8, 0x161822, 0.85));
@@ -380,7 +411,11 @@ export class MonkeyGameEngine {
     this.initXR();
 
     if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Defer shader compilation to first render if precompile fails
+      }
     }
 
     this.lastTimestamp = performance.now();
@@ -637,58 +672,62 @@ export class MonkeyGameEngine {
 
   private tick(xrTime?: number): void {
     if (this.disposed) return;
-    const now = xrTime ?? performance.now();
-    const dt = Math.min((now - this.lastTimestamp) / 1000, 0.05);
-    this.lastTimestamp = now;
+    try {
+      const now = xrTime ?? performance.now();
+      const dt = Math.min(Math.max(0, (now - this.lastTimestamp) / 1000), 0.05);
+      this.lastTimestamp = now;
 
-    this.fpsAccum += dt;
-    this.fpsFrames++;
-    if (this.fpsAccum >= 0.5) {
-      this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
-      this.fpsAccum = 0;
-      this.fpsFrames = 0;
-    }
+      this.fpsAccum += dt;
+      this.fpsFrames++;
+      if (this.fpsAccum >= 0.5) {
+        this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+        this.fpsAccum = 0;
+        this.fpsFrames = 0;
+      }
 
-    if (this.screamerActive) {
-      this.screamerTimer -= dt;
-      this.elapsed += dt;
-      if (this.screamerMonster) {
-        const mPos = this.screamerMonster.group.position;
-        this.camera.lookAt(mPos.x, 2.7, mPos.z);
-        this.camera.rotation.z = (Math.random() - 0.5) * 0.45;
+      if (this.screamerActive) {
+        this.screamerTimer -= dt;
+        this.elapsed += dt;
+        if (this.screamerMonster) {
+          const mPos = this.screamerMonster.group.position;
+          this.camera.lookAt(mPos.x, 2.7, mPos.z);
+          this.camera.rotation.z = (Math.random() - 0.5) * 0.45;
+        }
+        if (this.screamerTimer <= 0) {
+          this.screamerActive = false;
+          this.endRun(false, 'Монстр разорвал вас в упор!');
+        }
+        this.pushHud(dt);
+        this.renderer.render(this.scene, this.camera);
+        this.scheduleNextFrame();
+        return;
       }
-      if (this.screamerTimer <= 0) {
-        this.screamerActive = false;
-        this.endRun(false, 'Монстр разорвал вас в упор!');
+
+      if (this.started && !this.paused && !this.ended) {
+        this.elapsed += dt;
+        this.stats.time += dt;
+        this.updatePlayer(dt);
+        this.updateIronDoors(dt);
+        this.updateReactor(dt);
+        this.updateCompanionsAndParts(dt);
+        this.updateRemotePlayers(dt);
+        this.updateTreasures(dt);
+        this.updateOreVeins(dt);
+        this.updateCrusher(dt);
+        this.updateMobs(dt);
+        this.updateBolts(dt);
+        this.updateParticles(dt);
+        this.updateInteractionFocus();
+        this.updateZone();
+        this.updatePropsAnimation(dt);
+        this.syncMultiplayerState();
+        this.pushHud(dt);
       }
-      this.pushHud(dt);
+
       this.renderer.render(this.scene, this.camera);
-      this.scheduleNextFrame();
-      return;
+    } catch (err) {
+      console.error('MONKEY VR frame error:', err);
     }
-
-    if (this.started && !this.paused && !this.ended) {
-      this.elapsed += dt;
-      this.stats.time += dt;
-      this.updatePlayer(dt);
-      this.updateIronDoors(dt);
-      this.updateReactor(dt);
-      this.updateCompanionsAndParts(dt);
-      this.updateRemotePlayers(dt);
-      this.updateTreasures(dt);
-      this.updateOreVeins(dt);
-      this.updateCrusher(dt);
-      this.updateMobs(dt);
-      this.updateBolts(dt);
-      this.updateParticles(dt);
-      this.updateInteractionFocus();
-      this.updateZone();
-      this.updatePropsAnimation(dt);
-      this.syncMultiplayerState();
-      this.pushHud(dt);
-    }
-
-    this.renderer.render(this.scene, this.camera);
     this.scheduleNextFrame();
   }
 
@@ -2959,9 +2998,11 @@ export class MonkeyGameEngine {
   };
 
   private onResize = () => {
-    this.camera.aspect = window.innerWidth / window.innerHeight;
+    if (!this.camera || !this.renderer) return;
+    const { width, height } = this.getViewportSize();
+    this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setSize(width, height);
   };
 
   private onBlur = () => {
@@ -2979,6 +3020,10 @@ export class MonkeyGameEngine {
     document.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
     window.addEventListener('blur', this.onBlur);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.onResize());
+      this.resizeObserver.observe(this.container);
+    }
   }
 
   public lookDelta(dx: number, dy: number): void {
@@ -2996,12 +3041,15 @@ export class MonkeyGameEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
-    this.renderer.setAnimationLoop(null);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.mp.dispose();
 
-    const dom = this.renderer.domElement;
-    dom.removeEventListener('mousedown', this.onMouseDown);
-    dom.removeEventListener('contextmenu', this.onContextMenu);
+    const dom = this.renderer?.domElement;
+    if (dom) {
+      dom.removeEventListener('mousedown', this.onMouseDown);
+      dom.removeEventListener('contextmenu', this.onContextMenu);
+    }
     document.removeEventListener('mouseup', this.onMouseUp);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('mousemove', this.onMouseMove);
@@ -3010,16 +3058,19 @@ export class MonkeyGameEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('blur', this.onBlur);
 
-    this.mat.textures.forEach((t) => t.dispose());
-    this.scene.traverse((obj) => {
+    this.mat?.textures.forEach((t) => t.dispose());
+    this.scene?.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
         obj.geometry?.dispose();
         if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
         else obj.material?.dispose();
       }
     });
-    this.renderer.dispose();
-    if (dom.parentNode === this.container) {
+    if (this.renderer) {
+      this.renderer.setAnimationLoop(null);
+      this.renderer.dispose();
+    }
+    if (dom && dom.parentNode === this.container) {
       this.container.removeChild(dom);
     }
   }

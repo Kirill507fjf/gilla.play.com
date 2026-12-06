@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Component, ErrorInfo, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ComputerModal } from './components/ComputerModal';
 import { CrusherModal } from './components/CrusherModal';
 import { EndModal } from './components/EndModal';
@@ -8,6 +8,38 @@ import { StorageModal } from './components/StorageModal';
 import { MonkeyGameEngine } from './game/MonkeyGameEngine';
 import { ActiveModal, EndStats, HudSnapshot, PersistentSave } from './types/game';
 import { detectDeviceProfile, loadPersistentSave, savePersistentData } from './utils/storage';
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, { errorMsg: string | null }> {
+  state = { errorMsg: null as string | null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { errorMsg: error?.message || 'Ошибка запуска игры' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('MONKEY VR render error:', error, info);
+  }
+
+  render() {
+    if (this.state.errorMsg) {
+      return (
+        <div className="fixed inset-0 flex items-center justify-center bg-[#050911] text-[#eaf2ff] p-6">
+          <div className="max-w-md w-full rounded-2xl bg-[#0a1322] border border-[#f43f5e]/50 p-6 text-center space-y-4">
+            <h2 className="font-display text-xl font-bold text-[#f43f5e]">Ошибка запуска 3D-движка</h2>
+            <p className="text-sm text-[#cbd5e1]">{this.state.errorMsg}</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-xl bg-[#38bdf8] text-[#050911] font-bold text-sm cursor-pointer"
+            >
+              Перезагрузить игру
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const INITIAL_HUD: HudSnapshot = {
   hp: 100,
@@ -57,7 +89,7 @@ const INITIAL_HUD: HudSnapshot = {
   },
 };
 
-export default function App() {
+function MonkeyGameView() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MonkeyGameEngine | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -70,6 +102,7 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [damageFlash, setDamageFlash] = useState(false);
   const [mobileSprint, setMobileSprint] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string, dur = 2200) => {
     setToastMsg(msg);
@@ -81,25 +114,32 @@ export default function App() {
     const el = mountRef.current;
     if (!el) return;
 
-    const engine = new MonkeyGameEngine(el, loadPersistentSave(), {
-      onHudUpdate: (snapshot) => setHud(snapshot),
-      onToast: showToast,
-      onOpenModal: (modal) => {
-        setActiveModal(modal);
-        if (!modal) engineRef.current?.setPaused(false);
-      },
-      onSaveChanged: (nextSave) => setSave(nextSave),
-      onGameEnd: (stats) => setEndStats(stats),
-      onDamageFlash: () => {
-        setDamageFlash(true);
-        if (dmgTimerRef.current) clearTimeout(dmgTimerRef.current);
-        dmgTimerRef.current = window.setTimeout(() => setDamageFlash(false), 180);
-      },
-    });
-    engineRef.current = engine;
+    let engine: MonkeyGameEngine | null = null;
+    try {
+      engine = new MonkeyGameEngine(el, loadPersistentSave(), {
+        onHudUpdate: (snapshot) => setHud(snapshot),
+        onToast: showToast,
+        onOpenModal: (modal) => {
+          setActiveModal(modal);
+          if (!modal) engineRef.current?.setPaused(false);
+        },
+        onSaveChanged: (nextSave) => setSave(nextSave),
+        onGameEnd: (stats) => setEndStats(stats),
+        onDamageFlash: () => {
+          setDamageFlash(true);
+          if (dmgTimerRef.current) clearTimeout(dmgTimerRef.current);
+          dmgTimerRef.current = window.setTimeout(() => setDamageFlash(false), 180);
+        },
+      });
+      engineRef.current = engine;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось запустить WebGL 3D-сцену';
+      console.error('MONKEY VR boot error:', err);
+      setBootError(msg);
+    }
 
     return () => {
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (dmgTimerRef.current) clearTimeout(dmgTimerRef.current);
@@ -123,8 +163,25 @@ export default function App() {
     eng.updateSaveObject(next);
   };
 
+  if (bootError) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center bg-[#050911] text-[#eaf2ff] p-6">
+        <div className="max-w-md w-full rounded-2xl bg-[#0a1322] border border-[#f43f5e]/50 p-6 text-center space-y-4">
+          <h2 className="font-display text-xl font-bold text-[#f43f5e]">WebGL не запустился</h2>
+          <p className="text-sm text-[#cbd5e1]">{bootError}</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-5 py-2.5 rounded-xl bg-[#38bdf8] text-[#050911] font-bold text-sm cursor-pointer"
+          >
+            Попробовать снова
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#050810]">
+    <div className="fixed inset-0 overflow-hidden bg-[#050810]">
       <div ref={mountRef} className="fixed inset-0 z-0" />
 
       <GameHUD
@@ -228,5 +285,13 @@ export default function App() {
         />
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <MonkeyGameView />
+    </AppErrorBoundary>
   );
 }
