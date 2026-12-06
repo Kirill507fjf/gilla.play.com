@@ -1,0 +1,6 @@
+{
+  "name": "MONKEY VR — Gorilla Mine & Base",
+  "description": "Gorilla-style VR & 3D mining horror adventure with an underground mine, ore crusher, cosmetics shop, and persistent storage vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
