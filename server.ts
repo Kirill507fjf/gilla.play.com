@@ -24,6 +24,7 @@ interface PlayerPayload {
   rightArmColorHex: number | null;
   leftArmAttached: boolean;
   rightArmAttached: boolean;
+  armLengthScale: number;
   pickaxeTier: 'none' | 'iron' | 'diamond';
   hasFlashlight: boolean;
   flashlightOn: boolean;
@@ -118,6 +119,7 @@ function sanitizePlayer(id: string, input: unknown): PlayerPayload {
     rightArmColorHex: typeof p.rightArmColorHex === 'number' && Number.isFinite(p.rightArmColorHex) ? p.rightArmColorHex : null,
     leftArmAttached: p.leftArmAttached !== false,
     rightArmAttached: p.rightArmAttached !== false,
+    armLengthScale: clampNum(p.armLengthScale, 0.5, 4, 1),
     pickaxeTier: tier,
     hasFlashlight: p.hasFlashlight !== false,
     flashlightOn: Boolean(p.flashlightOn),
@@ -168,6 +170,7 @@ async function startServer() {
   wss.on('connection', (ws) => {
     const clientId = crypto.randomUUID().slice(0, 8);
     let currentRoom: RoomState | null = null;
+    let lastHitAt = 0;
 
     const leaveCurrentRoom = () => {
       if (!currentRoom) return;
@@ -337,6 +340,36 @@ async function startServer() {
         if (currentRoom.drops.delete(dropId)) {
           broadcast(currentRoom, { type: 'drop:take', dropId, actorId: clientId });
         }
+        return;
+      }
+
+      if (type === 'player:hit') {
+        const now = Date.now();
+        if (now - lastHitAt < 220) return;
+        lastHitAt = now;
+        const targetId = typeof msg.targetId === 'string' ? msg.targetId.slice(0, 16) : '';
+        if (!targetId || targetId === clientId) return;
+        const target = currentRoom.clients.get(targetId);
+        const attacker = currentRoom.clients.get(clientId);
+        if (!target || !attacker) return;
+        const clampVal = (v: unknown, min: number, max: number, fb: number) => {
+          const n = typeof v === 'number' && Number.isFinite(v) ? v : fb;
+          return Math.max(min, Math.min(max, n));
+        };
+        const damage = Math.round(clampVal(msg.damage, 1, 100, 30));
+        const knockX = clampVal(msg.knockX, -24, 24, 0);
+        const knockY = clampVal(msg.knockY, 0, 18, 4);
+        const knockZ = clampVal(msg.knockZ, -24, 24, 0);
+        sendJson(target.ws, {
+          type: 'player:hit',
+          fromId: clientId,
+          fromName: attacker.player.name,
+          damage,
+          knockX,
+          knockY,
+          knockZ,
+        });
+        broadcast(currentRoom, { type: 'player:hit_fx', targetId, fromId: clientId });
         return;
       }
 

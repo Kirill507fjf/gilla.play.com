@@ -59,6 +59,7 @@ export type InteractionTargetType =
   | 'heal_monkey'
   | 'revive_pod'
   | 'reactor_valve'
+  | 'campfire_seat'
   | null;
 
 export type ActiveModal = 'computer' | 'crusher' | 'shop' | 'storage' | null;
@@ -90,6 +91,14 @@ export interface HeldBodyPart {
   ownerName: string;
 }
 
+export interface CheatState {
+  fly: boolean;
+  longArms: boolean;
+  speedBoost: boolean;
+  onePunch: boolean;
+  godMode: boolean;
+}
+
 export interface RemotePlayerState {
   id: string;
   name: string;
@@ -99,6 +108,7 @@ export interface RemotePlayerState {
   rightArmColorHex: number | null;
   leftArmAttached: boolean;
   rightArmAttached: boolean;
+  armLengthScale: number;
   pickaxeTier: 'none' | 'iron' | 'diamond';
   hasFlashlight: boolean;
   flashlightOn: boolean;
@@ -192,6 +202,8 @@ export interface HudSnapshot {
   reactorValvesTotal: number;
   reactorCooldownSec: number;
   vrSupported: boolean;
+  vrActive: boolean;
+  cheats: CheatState;
   multiplayer: MultiplayerSnapshot;
 }
 

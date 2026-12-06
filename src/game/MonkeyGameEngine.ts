@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { SoundEngine } from '../audio/SoundEngine';
-import { MultiplayerClient } from '../net/MultiplayerClient';
+import { MultiplayerClient, PlayerHitPayload } from '../net/MultiplayerClient';
 import {
   ActiveModal,
+  CheatState,
   DeviceMode,
   EndStats,
   GORILLA_COLORS,
@@ -22,17 +23,20 @@ import {
 } from '../types/game';
 import { detectDeviceProfile, savePersistentData } from '../utils/storage';
 import {
+  applyRemoteArmScale,
   buildCompanionMonkeys,
   CompanionMonkey,
   createRemoteGorillaRig,
   DroppedBodyPart,
   RemoteGorillaRig,
+  respawnCompanions,
   setCompanionArmColor,
   spawnDroppedPartMesh,
   updateCompanions,
 } from './companions';
 import { GorillaRig } from './gorillaRig';
 import { createMaterialLibrary, MaterialLibrary } from './materials';
+import { VRCheatPanel3D } from './vrCheatMenu';
 import {
   BoltProjectile,
   buildCrawlers,
@@ -46,7 +50,7 @@ import {
   MonsterActor,
   updateMonsterActor,
 } from './mobs';
-import { buildWorld, IronDoor, isInSafeZone, ReactorValve, WorldBuildResult } from './worldBuilder';
+import { buildWorld, CampfireSeat, IronDoor, isInSafeZone, ReactorValve, WorldBuildResult } from './worldBuilder';
 
 const P_RADIUS = 0.36;
 const P_HEIGHT = 1.85;
@@ -60,6 +64,7 @@ const REACTOR_COOLDOWN_MS = 15 * 60 * 1000;
 
 const ZONES = [
   { name: 'ГЛАВНЫЙ ВХОД', x1: -19, x2: 19, z1: 14, z2: 43 },
+  { name: 'ЗИМНЯЯ ПЛОЩАДЬ · ЁЛКА', x1: -47, x2: 47, z1: 43, z2: 115 },
   { name: 'КОРИДОР', x1: -5.5, x2: 5.5, z1: 0, z2: 14 },
   { name: 'ЦЕНТРАЛЬНЫЙ АТРИУМ', x1: -33, x2: 33, z1: -44, z2: 0 },
   { name: 'БИО-ЛАБОРАТОРИЯ', x1: -69, x2: -32, z1: -43, z2: -4 },
@@ -82,6 +87,7 @@ const _ray = new THREE.Ray();
 const _hitPt = new THREE.Vector3();
 const _ndcCenter = new THREE.Vector2(0, 0);
 const _ctrlDelta = new THREE.Vector3();
+const _upAxis = new THREE.Vector3(0, 1, 0);
 
 interface ParticleSlot {
   active: boolean;
@@ -106,6 +112,7 @@ export interface EngineCallbacks {
   onSaveChanged: (save: PersistentSave) => void;
   onGameEnd: (stats: EndStats) => void;
   onDamageFlash: () => void;
+  onToggleCheatPanel?: () => void;
 }
 
 export class MonkeyGameEngine {
@@ -141,6 +148,10 @@ export class MonkeyGameEngine {
   private pColors!: Float32Array;
   private pGeo!: THREE.BufferGeometry;
   private pPoints!: THREE.Points;
+  private snowPositions!: Float32Array;
+  private snowSpeeds!: Float32Array;
+  private snowGeo!: THREE.BufferGeometry;
+  private snowPoints!: THREE.Points;
 
   private isSoftwareGl = false;
   private resizeObserver: ResizeObserver | null = null;
@@ -151,6 +162,7 @@ export class MonkeyGameEngine {
   private hudTimer = 0;
   private heartbeatTimer = 0;
   private reactorBoardTimer = 0;
+  private sparkTimer = 0;
   private fpsAccum = 0;
   private fpsFrames = 0;
   private currentFps = 60;
@@ -178,6 +190,10 @@ export class MonkeyGameEngine {
   private battery = 100;
   private noiseLevel = 0;
   private hurtCooldown = 0;
+  private knockdownTimer = 0;
+  private knockdownRollDir = 1;
+  private seatedSeat: CampfireSeat | null = null;
+  private seatedHealToastTimer = 0;
   private headBobPhase = 0;
   private camStepOffset = 0;
   private camShake = 0;
@@ -199,6 +215,7 @@ export class MonkeyGameEngine {
   private targetDroppedPart: DroppedBodyPart | null = null;
   private targetCompanion: CompanionMonkey | null = null;
   private targetValve: ReactorValve | null = null;
+  private targetCampfireSeat: CampfireSeat | null = null;
 
   // Jumpscare Screamer state
   private screamerActive = false;
@@ -207,7 +224,7 @@ export class MonkeyGameEngine {
 
   // Run state
   private score = 0;
-  private readonly totalCores = 18;
+  private readonly totalCores = 20;
   private flashlightOn = false;
   private hasFlashlight = true;
   private flashlightInBackpack = false;
@@ -229,15 +246,26 @@ export class MonkeyGameEngine {
     players: [],
   };
 
+  // Free Cheat Panel state
+  public cheats: CheatState = {
+    fly: false,
+    longArms: false,
+    speedBoost: false,
+    onePunch: false,
+    godMode: false,
+  };
+
   // Quest 2 / 3 / 3S WebXR controllers
   private xrControllers: THREE.Group[] = [];
+  private vrCheatMenu: VRCheatPanel3D | null = null;
   private xrPrevPos: THREE.Vector3[] = [new THREE.Vector3(), new THREE.Vector3()];
+  private xrWorldDelta = new THREE.Vector3();
   private xrPrevTrigger = [false, false];
   private xrPrevA = false;
   private xrPrevB = false;
   private xrPrevX = false;
   private xrPrevY = false;
-  private xrTurnCooldown = 0;
+  private xrPrevStickClick = false;
 
   constructor(container: HTMLElement, initialSave: PersistentSave, callbacks: EngineCallbacks) {
     this.container = container;
@@ -269,6 +297,15 @@ export class MonkeyGameEngine {
         if (idx !== -1) {
           this.scene.remove(this.droppedParts[idx].mesh);
           this.droppedParts.splice(idx, 1);
+        }
+      },
+      onPlayerHit: (hit) => {
+        this.handleIncomingPlayerHit(hit);
+      },
+      onPlayerHitFx: (targetId) => {
+        const rig = this.remoteRigs.get(targetId);
+        if (rig) {
+          this.spawnBurst(rig.group.position.x, rig.group.position.y + 1.0, rig.group.position.z, 0xf43f5e, 18, 4.5, 5);
         }
       },
       onPlayerLeft: (id) => {
@@ -585,6 +622,31 @@ export class MonkeyGameEngine {
       this.scene.add(m);
       this.boltPool.push({ active: false, mesh: m, vx: 0, vy: 0, vz: 0, life: 0 });
     }
+
+    // Falling Winter Snowflakes across Hub & Outdoor Christmas Courtyard
+    const SNOW_COUNT = 460;
+    this.snowPositions = new Float32Array(SNOW_COUNT * 3);
+    this.snowSpeeds = new Float32Array(SNOW_COUNT);
+    for (let i = 0; i < SNOW_COUNT; i++) {
+      this.snowPositions[i * 3] = (Math.random() - 0.5) * 90;
+      this.snowPositions[i * 3 + 1] = Math.random() * 17;
+      this.snowPositions[i * 3 + 2] = 16 + Math.random() * 98;
+      this.snowSpeeds[i] = 1.6 + Math.random() * 1.8;
+    }
+    this.snowGeo = new THREE.BufferGeometry();
+    this.snowGeo.setAttribute('position', new THREE.BufferAttribute(this.snowPositions, 3));
+    this.snowPoints = new THREE.Points(
+      this.snowGeo,
+      new THREE.PointsMaterial({
+        color: 0xeff6ff,
+        size: 0.19,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      })
+    );
+    this.snowPoints.frustumCulled = false;
+    this.scene.add(this.snowPoints);
   }
 
   private spawnBurst(x: number, y: number, z: number, colorHex: number, count = 16, speed = 4, gravity = 5): void {
@@ -748,6 +810,8 @@ export class MonkeyGameEngine {
     this.flashlightHand = 'left';
     this.toggleFlashlight(false);
     this.heldPart = null;
+    this.seatedSeat = null;
+    this.knockdownTimer = 0;
     this.screamerActive = false;
     this.ended = false;
     this.paused = false;
@@ -804,9 +868,15 @@ export class MonkeyGameEngine {
         optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
       });
       await this.renderer.xr.setSession(session);
+      this.playerRig.rotation.y = this.yaw;
+      this.camera.position.set(0, 0, 0);
+      this.camera.rotation.set(0, 0, 0);
+      this.xrControllers.forEach((c, idx) => this.xrPrevPos[idx]?.copy(c.position));
       this.gorillaRig.setVRMode(this.xrControllers);
       this.renderer.setAnimationLoop((t) => this.tick(t));
       this.sfx.init();
+      this.hudTimer = 1;
+      this.callbacks.onToast('VR 360° активен! Правый стик — плавный поворот, левый стик-клик — ЧИТЫ', 3200);
       return true;
     } catch {
       this.callbacks.onToast('Не удалось запустить VR-сессию', 2500);
@@ -874,6 +944,79 @@ export class MonkeyGameEngine {
   }
 
   // ============================================================
+  // FREE CHEATS, BOT RESPAWN & MULTIPLAYER PVP
+  // ============================================================
+  public toggleCheat(key: keyof CheatState): boolean {
+    this.cheats[key] = !this.cheats[key];
+    const on = this.cheats[key];
+    if (key === 'longArms') {
+      this.gorillaRig.setLongArms(on);
+    } else if (key === 'fly' && !on) {
+      this.vel.y = Math.min(this.vel.y, 0);
+    }
+    const labels: Record<keyof CheatState, string> = {
+      fly: 'Fly (Полёт)',
+      longArms: 'Long Arms (Длинные руки)',
+      speedBoost: 'Speed x2 (Ускорение)',
+      onePunch: 'Убойный удар (1-Hit KO)',
+      godMode: 'Бессмертие (God Mode)',
+    };
+    this.sfx.playClick();
+    this.hudTimer = 1;
+    if (this.vrCheatMenu?.isOpen()) this.vrCheatMenu.draw(this.cheats);
+    this.callbacks.onToast(`${labels[key]}: ${on ? 'ВКЛ' : 'ВЫКЛ'}`, 1800);
+    return on;
+  }
+
+  public resetCheats(): void {
+    this.cheats = {
+      fly: false,
+      longArms: false,
+      speedBoost: false,
+      onePunch: false,
+      godMode: false,
+    };
+    this.gorillaRig.setLongArms(false);
+    this.sfx.playClick();
+    this.hudTimer = 1;
+    if (this.vrCheatMenu?.isOpen()) this.vrCheatMenu.draw(this.cheats);
+    this.callbacks.onToast('Все читы выключены', 1600);
+  }
+
+  public respawnAllBots(): void {
+    respawnCompanions(this.companions);
+    this.sfx.playSewHeal();
+    this.spawnBurst(this.pos.x, this.pos.y + 1.2, this.pos.z, 0x34d399, 18, 4, 3);
+    this.callbacks.onToast('Все боты-обезьяны возрождены!', 2200);
+  }
+
+  private handleIncomingPlayerHit(hit: PlayerHitPayload): void {
+    if (this.ended || this.screamerActive) return;
+    this.spawnBurst(this.pos.x, this.pos.y + 1.1, this.pos.z, 0xf43f5e, 20, 4.5, 5);
+    this.callbacks.onDamageFlash();
+    this.vel.x += hit.knockX;
+    this.vel.y = Math.max(this.vel.y, hit.knockY);
+    this.vel.z += hit.knockZ;
+    this.onGround = false;
+
+    if (this.cheats.godMode) {
+      this.callbacks.onToast(`Удар от ${hit.fromName} заблокирован (Бессмертие)!`, 1800);
+      return;
+    }
+
+    this.hp = Math.max(0, this.hp - hit.damage);
+    this.camShake = 0.72;
+    this.stats.hits++;
+    this.sfx.playHurt();
+    this.callbacks.onToast(`${hit.fromName} ударил вас (-${hit.damage} HP)!`, 2000);
+    if (this.hp <= 0 && !this.ended) {
+      this.dropPlayerPickaxeIfAny();
+      if (!this.flashlightInBackpack) this.dropPlayerFlashlight(this.pos);
+      this.endRun(false, `Игрок ${hit.fromName} нокаутировал вас!`);
+    }
+  }
+
+  // ============================================================
   // MULTIPLAYER & VOICE CHAT METHODS
   // ============================================================
   private getLocalPlayerPayload() {
@@ -882,6 +1025,15 @@ export class MonkeyGameEngine {
       : this.save.ownedShopItems.includes('pickaxe_iron')
       ? 'iron'
       : 'none';
+
+    let syncYaw = this.yaw;
+    let syncPitch = this.pitch;
+    if (this.renderer.xr.isPresenting) {
+      this.renderer.xr.getCamera().getWorldDirection(_camDir);
+      syncYaw = Math.atan2(-_camDir.x, -_camDir.z);
+      syncPitch = Math.asin(Math.max(-0.99, Math.min(0.99, _camDir.y)));
+    }
+
     return {
       name: 'Горилла',
       device: this.getActiveDevice(),
@@ -897,11 +1049,12 @@ export class MonkeyGameEngine {
       x: this.pos.x,
       y: this.pos.y,
       z: this.pos.z,
-      yaw: this.yaw,
-      pitch: this.pitch,
+      yaw: syncYaw,
+      pitch: syncPitch,
       talking: this.mp.isTalkingNow(),
       alive: !this.ended && !this.screamerActive,
       swingPhase: this.headBobPhase,
+      armLengthScale: this.cheats.longArms ? 2.6 : 1.0,
     };
   }
 
@@ -966,6 +1119,7 @@ export class MonkeyGameEngine {
       rig.rightArmMat.color.setHex(st.rightArmColorHex ?? st.bodyColorHex);
       rig.leftArmPivot.visible = st.leftArmAttached;
       rig.rightArmPivot.visible = st.rightArmAttached;
+      applyRemoteArmScale(rig, st.armLengthScale || 1);
       rig.pickaxeMesh.visible = st.rightArmAttached && st.pickaxeTier !== 'none';
       if (st.pickaxeTier === 'diamond') {
         rig.pickaxeBladeMat.color.setHex(0x38bdf8);
@@ -1081,8 +1235,8 @@ export class MonkeyGameEngine {
       m.fleeTimer = 8.0;
     });
 
-    // If player is inside the Reactor chamber during explosion, lethal blast!
-    if (this.pos.z < -44 && this.pos.x > -32 && this.pos.x < 32) {
+    // If player is inside the Reactor chamber during explosion, lethal blast (unless God Mode)!
+    if (!this.cheats.godMode && this.pos.z < -44 && this.pos.x > -32 && this.pos.x < 32) {
       this.callbacks.onDamageFlash();
       this.endRun(false, 'Взрыв реактора после прокрутки всех 10 клапанов! Нужно было закрыть гермодверь.');
       return;
@@ -1355,6 +1509,10 @@ export class MonkeyGameEngine {
   }
 
   private killPlayerByDoor(door: IronDoor, mode: 'split_half' | 'body_head'): void {
+    if (this.cheats.godMode) {
+      this.callbacks.onToast(`Дверь «${door.label}» не пробила Бессмертие!`, 1800);
+      return;
+    }
     this.sfx.playSeverCrunch();
     this.camShake = 0.9;
     this.callbacks.onDamageFlash();
@@ -1473,7 +1631,20 @@ export class MonkeyGameEngine {
   }
 
   private updateCompanionsAndParts(dt: number): void {
-    updateCompanions(this.companions, dt, this.world.colliders);
+    const monsterPositions = this.monsters.map((m) => m.group.position);
+    const botHits = updateCompanions(
+      this.companions,
+      dt,
+      this.world.colliders,
+      this.pos,
+      !this.ended && !this.screamerActive,
+      monsterPositions,
+      this.droppedParts
+    );
+
+    for (const hit of botHits) {
+      this.applyBotCounterAttack(hit.botName, hit.pushX, hit.pushZ);
+    }
 
     for (const p of this.droppedParts) {
       if (p.position.y > 0.25) {
@@ -1555,15 +1726,190 @@ export class MonkeyGameEngine {
     this.gorillaRig.triggerSwing(chosen);
     this.sfx.init();
 
-    _camDir.set(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')).normalize();
-    _rayOrigin.set(this.pos.x, this.pos.y + P_EYE, this.pos.z);
+    if (this.renderer.xr.isPresenting) {
+      const xrCam = this.renderer.xr.getCamera();
+      xrCam.getWorldDirection(_camDir);
+      xrCam.getWorldPosition(_rayOrigin);
+    } else {
+      _camDir.set(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')).normalize();
+      _rayOrigin.set(this.pos.x, this.pos.y + P_EYE, this.pos.z);
+    }
+
+    const longMul = this.cheats.longArms ? 2.5 : 1.0;
+    const combatReach = 3.2 * longMul;
+
+    // 1. Check PvP hit against Remote Multiplayer Players
+    if (this.mpSnapshot.roomCode) {
+      const remotes = this.mp.getRemotePlayers();
+      let bestTarget: (typeof remotes)[number] | null = null;
+      let bestDist = combatReach;
+      for (const rp of remotes) {
+        if (!rp.alive) continue;
+        const dx = rp.x - _rayOrigin.x;
+        const dy = rp.y + 1.0 - _rayOrigin.y;
+        const dz = rp.z - _rayOrigin.z;
+        const d = Math.hypot(dx, dy, dz);
+        if (d < bestDist) {
+          const dot = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / (d || 1);
+          if (dot > 0.35) {
+            bestDist = d;
+            bestTarget = rp;
+          }
+        }
+      }
+      if (bestTarget) {
+        const dmg = this.cheats.onePunch ? 100 : 35;
+        const kbPower = this.cheats.onePunch ? 14 : 7.5;
+        const kbX = _camDir.x * kbPower;
+        const kbZ = _camDir.z * kbPower;
+        const kbY = this.cheats.onePunch ? 7.5 : 4.2;
+        this.mp.sendPlayerHit(bestTarget.id, dmg, kbX, kbY, kbZ);
+        this.sfx.playGorillaSlap(true);
+        this.camShake = 0.22;
+        this.spawnBurst(bestTarget.x, bestTarget.y + 1.0, bestTarget.z, 0xf43f5e, 18, 4.5, 5);
+        this.callbacks.onToast(
+          this.cheats.onePunch
+            ? `НОКАУТ! ${bestTarget.name} сбит с 1 удара (-100 HP)!`
+            : `Удар по ${bestTarget.name} (-${dmg} HP)!`,
+          1800
+        );
+        return;
+      }
+    }
+
+    // 2. Check punch/kill against Companion Monkey Bots
+    let bestBot: CompanionMonkey | null = null;
+    let bestBotDist = combatReach;
+    for (const bot of this.companions) {
+      if (!bot.alive) continue;
+      const dx = bot.group.position.x - _rayOrigin.x;
+      const dy = bot.group.position.y + 1.0 - _rayOrigin.y;
+      const dz = bot.group.position.z - _rayOrigin.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < bestBotDist) {
+        const dot = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / (d || 1);
+        if (dot > 0.35) {
+          bestBotDist = d;
+          bestBot = bot;
+        }
+      }
+    }
+    if (bestBot) {
+      const dmg = this.cheats.onePunch ? 100 : 38;
+      bestBot.hp -= dmg;
+      this.sfx.playGorillaSlap(true);
+      this.camShake = 0.2;
+
+      const pushDist = this.cheats.onePunch ? 2.4 : 0.9;
+      const nx = bestBot.group.position.x + _camDir.x * pushDist;
+      const nz = bestBot.group.position.z + _camDir.z * pushDist;
+      if (!isBlocked(nx, nz, this.world.colliders, 0.45)) {
+        bestBot.group.position.x = nx;
+        bestBot.group.position.z = nz;
+      }
+
+      if (bestBot.hp <= 0) {
+        bestBot.alive = false;
+        bestBot.group.visible = false;
+        this.sfx.playSeverCrunch();
+        this.spawnBurst(bestBot.group.position.x, 1.0, bestBot.group.position.z, 0xdc2626, 28, 5, 6);
+        this.spawnAndBroadcastDrop(
+          'half_upper',
+          bestBot.colorHex,
+          bestBot.colorCss,
+          bestBot.name,
+          bestBot.group.position.clone().add(new THREE.Vector3(-0.3, 0.3, 0.2))
+        );
+        this.spawnAndBroadcastDrop(
+          'half_lower',
+          bestBot.colorHex,
+          bestBot.colorCss,
+          bestBot.name,
+          bestBot.group.position.clone().add(new THREE.Vector3(0.3, 0.2, -0.2))
+        );
+        if (bestBot.hasPickaxe !== 'none') {
+          this.spawnAndBroadcastDrop(
+            bestBot.hasPickaxe === 'diamond' ? 'pickaxe_diamond' : 'pickaxe_iron',
+            bestBot.hasPickaxe === 'diamond' ? 0x38bdf8 : 0xcbd5e1,
+            bestBot.hasPickaxe === 'diamond' ? '#38bdf8' : '#cbd5e1',
+            bestBot.name,
+            bestBot.group.position
+          );
+        }
+        this.save.coins += 40;
+        savePersistentData(this.save);
+        this.callbacks.onSaveChanged({ ...this.save });
+        this.callbacks.onToast(`${bestBot.name} повержена! +40 монет (можно возродить в ЧИТАХ)`, 2800);
+      } else {
+        bestBot.aggroTimer = 14.0;
+        bestBot.attackCooldown = 0.45;
+        this.spawnBurst(bestBot.group.position.x, 1.1, bestBot.group.position.z, 0xfbbf24, 12, 3.5, 4);
+        this.callbacks.onToast(`${bestBot.name}: ${bestBot.hp} HP — разозлилась и бежит бить вас!`, 1800);
+      }
+      return;
+    }
+
+    // 3. Check punch against Monsters / Crawlers / Drones
+    for (const c of this.crawlers) {
+      const dx = c.group.position.x - _rayOrigin.x;
+      const dy = c.group.position.y + 0.4 - _rayOrigin.y;
+      const dz = c.group.position.z - _rayOrigin.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < combatReach + 0.3 && (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / (d || 1) > 0.35) {
+        c.stunTimer = this.cheats.onePunch ? 6.5 : 2.5;
+        this.sfx.playGorillaSlap(true);
+        this.spawnBurst(c.group.position.x, 0.5, c.group.position.z, 0xff3355, 16, 4.5, 4);
+        this.callbacks.onToast(this.cheats.onePunch ? 'Паук оглушён надолго!' : 'Паук отброшен!', 1400);
+        return;
+      }
+    }
+    for (const dr of this.drones) {
+      const dx = dr.group.position.x - _rayOrigin.x;
+      const dy = dr.group.position.y - _rayOrigin.y;
+      const dz = dr.group.position.z - _rayOrigin.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < combatReach + 0.6 && (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / (d || 1) > 0.35) {
+        dr.fleeTimer = this.cheats.onePunch ? 7.0 : 2.5;
+        this.sfx.playGorillaSlap(true);
+        this.spawnBurst(dr.group.position.x, dr.group.position.y, dr.group.position.z, 0x38bdf8, 16, 4.5, 3);
+        this.callbacks.onToast('Дрон отброшен ударом!', 1400);
+        return;
+      }
+    }
+    if (this.cheats.onePunch) {
+      for (const mob of this.monsters) {
+        const dx = mob.group.position.x - _rayOrigin.x;
+        const dy = mob.group.position.y + 1.4 - _rayOrigin.y;
+        const dz = mob.group.position.z - _rayOrigin.z;
+        const d = Math.hypot(dx, dy, dz);
+        if (d < combatReach + 1.0 && (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / (d || 1) > 0.3) {
+          mob.state = 'FLEE';
+          mob.fleeTimer = 8.5;
+          const nx = mob.group.position.x + _camDir.x * 3.0;
+          const nz = mob.group.position.z + _camDir.z * 3.0;
+          if (!isBlocked(nx, nz, this.world.colliders, 0.7)) {
+            mob.group.position.x = nx;
+            mob.group.position.z = nz;
+          }
+          this.save.coins += 25;
+          savePersistentData(this.save);
+          this.callbacks.onSaveChanged({ ...this.save });
+          this.sfx.playScare();
+          this.camShake = 0.28;
+          this.spawnBurst(mob.group.position.x, 1.8, mob.group.position.z, 0xf43f5e, 26, 6, 4);
+          this.callbacks.onToast('Монстр отброшен убойным ударом! +25 монет', 2200);
+          return;
+        }
+      }
+    }
 
     let hitOre = false;
-    const reach = this.save.ownedShopItems.includes('pickaxe_diamond')
+    const baseReach = this.save.ownedShopItems.includes('pickaxe_diamond')
       ? 4.2
       : this.save.ownedShopItems.includes('pickaxe_iron')
       ? 3.8
       : 3.4;
+    const reach = baseReach * longMul;
 
     for (const vein of this.world.oreVeins) {
       if (!vein.active) continue;
@@ -1598,9 +1944,11 @@ export class MonkeyGameEngine {
 
     const armCount = (this.leftArmAttached ? 1 : 0) + (this.rightArmAttached ? 1 : 0);
     const armPower = armCount === 1 ? 0.62 : 1.0;
-    const boost = (this.save.ownedShopItems.includes('boost_gloves') ? 1.32 : 1.0) * armPower;
+    const speedCheatMul = this.cheats.speedBoost ? 1.45 : 1.0;
+    const longPushMul = this.cheats.longArms ? 1.35 : 1.0;
+    const boost = (this.save.ownedShopItems.includes('boost_gloves') ? 1.32 : 1.0) * armPower * speedCheatMul * longPushMul;
 
-    if (wallHitDist <= 1.9) {
+    if (wallHitDist <= 1.9 * longMul) {
       this.vel.y = Math.max(this.vel.y, 7.6 * boost);
       this.vel.x -= _camDir.x * 4.5 * boost;
       this.vel.z -= _camDir.z * 4.5 * boost;
@@ -1609,7 +1957,7 @@ export class MonkeyGameEngine {
       this.camShake = 0.14;
       this.sfx.playGorillaSlap(true);
       this.spawnBurst(_hitPt.x, _hitPt.y, _hitPt.z, 0x94a3b8, 8, 2.5, 4);
-    } else if (this.onGround || this.pitch < -0.35) {
+    } else if (this.onGround || this.pitch < -0.35 || this.cheats.fly) {
       this.vel.y = Math.max(this.vel.y, 6.2 * boost);
       this.vel.x += _camDir.x * 5.4 * boost;
       this.vel.z += _camDir.z * 5.4 * boost;
@@ -1838,6 +2186,55 @@ export class MonkeyGameEngine {
     }
   }
 
+  private applyBotCounterAttack(botName: string, pushX: number, pushZ: number): void {
+    if (this.ended || this.screamerActive) return;
+    this.seatedSeat = null;
+    this.sfx.playGorillaSlap(true);
+    this.spawnBurst(this.pos.x, this.pos.y + 1.0, this.pos.z, 0xf43f5e, 18, 4.5, 5);
+
+    if (this.cheats.godMode) {
+      this.callbacks.onToast(`Бессмертие заблокировало удар от ${botName}!`, 1600);
+      return;
+    }
+
+    this.hp = Math.max(0, this.hp - 18);
+    this.hurtCooldown = 0.55;
+    this.knockdownTimer = 1.35;
+    this.knockdownRollDir = Math.random() < 0.5 ? 1 : -1;
+    this.vel.x = pushX * 7.8;
+    this.vel.z = pushZ * 7.8;
+    this.vel.y = 4.6;
+    this.onGround = false;
+    this.camShake = 0.72;
+    this.stats.hits++;
+    this.sfx.playHurt();
+    this.callbacks.onDamageFlash();
+    this.callbacks.onToast(`${botName} ударила и сбила вас с ног! (-18 HP)`, 2200);
+
+    if (this.hp <= 0 && !this.ended) {
+      this.dropPlayerPickaxeIfAny();
+      if (!this.flashlightInBackpack) this.dropPlayerFlashlight(this.pos);
+      this.endRun(false, `${botName} нокаутировала вас в ответ на драку!`);
+    }
+  }
+
+  private standUpFromSeat(): void {
+    if (!this.seatedSeat) return;
+    const fireCenter = this.world.campfire.center;
+    const dx = this.seatedSeat.pos.x - fireCenter.x;
+    const dz = this.seatedSeat.pos.z - fireCenter.z;
+    const len = Math.hypot(dx, dz) || 1;
+    this.pos.set(
+      this.seatedSeat.pos.x + (dx / len) * 1.15,
+      0,
+      this.seatedSeat.pos.z + (dz / len) * 1.15
+    );
+    this.vel.set(0, 0, 0);
+    this.seatedSeat = null;
+    this.onGround = true;
+    this.sfx.playClick();
+  }
+
   // ============================================================
   // PLAYER & PURE ARM GORILLA LOCOMOTION + ZERO ESCAPE BOUNDS
   // ============================================================
@@ -1845,11 +2242,57 @@ export class MonkeyGameEngine {
     const armCount = (this.leftArmAttached ? 1 : 0) + (this.rightArmAttached ? 1 : 0);
     let ix = 0;
     let iz = 0;
+    let flyVertical = 0;
     let sprint = false;
 
-    if (armCount > 0) {
+    const longPushBonus = this.cheats.longArms ? 1.38 : 1.0;
+    const speedCheatMul = this.cheats.speedBoost ? 2.15 : 1.0;
+
+    if (this.knockdownTimer > 0) {
+      this.knockdownTimer = Math.max(0, this.knockdownTimer - dt);
+    }
+
+    // Handle seated position at Campfire Log Bench
+    if (this.seatedSeat) {
+      let wantsStand = Boolean(this.keys['Space']);
+      if (this.isTouchDevice()) {
+        if (Math.hypot(this.joyVec.x, this.joyVec.y) > 0.35) wantsStand = true;
+      } else if (
+        this.keys['KeyW'] ||
+        this.keys['KeyS'] ||
+        this.keys['KeyA'] ||
+        this.keys['KeyD'] ||
+        this.keys['ArrowUp'] ||
+        this.keys['ArrowDown'] ||
+        this.keys['ArrowLeft'] ||
+        this.keys['ArrowRight']
+      ) {
+        wantsStand = true;
+      }
+
+      if (wantsStand) {
+        this.standUpFromSeat();
+      } else {
+        this.pos.set(this.seatedSeat.pos.x, this.seatedSeat.seatHeight, this.seatedSeat.pos.z);
+        this.vel.set(0, 0, 0);
+        this.onGround = true;
+        this.hp = Math.min(100, this.hp + dt * 4.5);
+        this.stamina = Math.min(100, this.stamina + dt * 22);
+        this.seatedHealToastTimer += dt;
+        this.playerRig.position.copy(this.pos);
+        if (!this.renderer.xr.isPresenting) {
+          this.camera.position.set(0, 1.08, 0);
+          this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+        }
+        this.gorillaRig.update(dt, this.headBobPhase, 0, false, this.renderer.xr.isPresenting, armCount);
+        return;
+      }
+    }
+
+    const canControl = (armCount > 0 || this.cheats.fly) && this.knockdownTimer <= 0.25;
+
+    if (canControl) {
       if (this.renderer.xr.isPresenting) {
-        this.xrTurnCooldown = Math.max(0, this.xrTurnCooldown - dt);
         for (let i = 0; i < this.xrControllers.length; i++) {
           const c = this.xrControllers[i];
           const gp = c.userData.src?.gamepad;
@@ -1859,26 +2302,50 @@ export class MonkeyGameEngine {
           if (i === 0 && gp.axes.length >= 4) {
             if (Math.abs(gp.axes[2]) > 0.15) ix = gp.axes[2];
             if (Math.abs(gp.axes[3]) > 0.15) iz = gp.axes[3];
+            const stickClick = gp.buttons[3]?.pressed || false;
+            if (stickClick && !this.xrPrevStickClick) {
+              if (this.vrCheatMenu) {
+                this.vrCheatMenu.setOpen(!this.vrCheatMenu.isOpen(), this.cheats);
+              }
+              this.callbacks.onToggleCheatPanel?.();
+            }
+            this.xrPrevStickClick = stickClick;
           } else if (i === 1 && gp.axes.length >= 4) {
-            if (Math.abs(gp.axes[2]) > 0.65 && this.xrTurnCooldown <= 0) {
-              this.playerRig.rotation.y -= Math.sign(gp.axes[2]) * (Math.PI / 4);
-              this.xrTurnCooldown = 0.25;
+            // Smooth full 360° VR thumbstick rotation (works alongside roomscale 360° head turning!)
+            if (Math.abs(gp.axes[2]) > 0.16) {
+              this.playerRig.rotation.y -= gp.axes[2] * 2.85 * dt;
+            }
+            if (this.cheats.fly && Math.abs(gp.axes[3]) > 0.18) {
+              flyVertical = -gp.axes[3];
             }
           }
 
-          // Physical Gorilla Tag VR arm velocity push (ONLY if that arm is attached!)
+          // Physical 360° Gorilla Tag VR arm velocity push in full world space
           const gripPressed = gp.buttons[1]?.pressed || false;
           _ctrlDelta.subVectors(c.position, this.xrPrevPos[i]);
-          if (handAttached && gripPressed && _ctrlDelta.y < -0.025 && (this.onGround || c.position.y < 0.7)) {
-            const boost = this.save.ownedShopItems.includes('boost_gloves') ? 1.35 : 1.0;
-            this.vel.y = Math.max(this.vel.y, Math.min(9.5, -_ctrlDelta.y * 135 * boost));
+          if (
+            handAttached &&
+            gripPressed &&
+            _ctrlDelta.y < -0.022 &&
+            (this.onGround || c.position.y < 0.78 * longPushBonus || this.cheats.fly)
+          ) {
+            const boost = (this.save.ownedShopItems.includes('boost_gloves') ? 1.35 : 1.0) * longPushBonus * (this.cheats.speedBoost ? 1.35 : 1.0);
+            this.xrWorldDelta.copy(_ctrlDelta).applyAxisAngle(_upAxis, this.playerRig.rotation.y);
+            this.vel.x -= this.xrWorldDelta.x * 95 * boost;
+            this.vel.z -= this.xrWorldDelta.z * 95 * boost;
+            this.vel.y = Math.max(this.vel.y, Math.min(11.5, -_ctrlDelta.y * 140 * boost));
             this.onGround = false;
             this.sfx.playGorillaSlap(true);
           }
           this.xrPrevPos[i].copy(c.position);
 
           if (gripPressed && handAttached) sprint = true;
-          if (i === 1 && gp.buttons[4]?.pressed && !this.xrPrevA) this.jumpBufferTimer = 0.16;
+          if (i === 1 && gp.buttons[4]?.pressed && !this.xrPrevA) {
+            if (this.cheats.fly) flyVertical = 1;
+            else this.jumpBufferTimer = 0.16;
+          } else if (i === 1 && gp.buttons[4]?.pressed && this.cheats.fly) {
+            flyVertical = 1;
+          }
           if (i === 1) this.xrPrevA = gp.buttons[4]?.pressed || false;
           if (i === 1 && gp.buttons[5]?.pressed && !this.xrPrevB) this.toggleFlashlight();
           if (i === 1) this.xrPrevB = gp.buttons[5]?.pressed || false;
@@ -1888,9 +2355,21 @@ export class MonkeyGameEngine {
           if (i === 0) this.xrPrevY = gp.buttons[5]?.pressed || false;
 
           const trig = gp.buttons[0]?.pressed || false;
-          if (trig && !this.xrPrevTrigger[i] && handAttached) {
-            if (this.interactTarget) this.tryInteract();
-            else this.gorillaSwing(i === 0 ? 'left' : 'right');
+          if (trig && !this.xrPrevTrigger[i]) {
+            if (i === 1 && this.vrCheatMenu?.isOpen()) {
+              const act = this.vrCheatMenu.tryTriggerClick(c);
+              if (act) {
+                if (act === 'close') this.vrCheatMenu.setOpen(false, this.cheats);
+                else if (act === 'respawn') this.respawnAllBots();
+                else this.toggleCheat(act);
+                this.xrPrevTrigger[i] = trig;
+                continue;
+              }
+            }
+            if (handAttached) {
+              if (this.interactTarget) this.tryInteract();
+              else this.gorillaSwing(i === 0 ? 'left' : 'right');
+            }
           }
           this.xrPrevTrigger[i] = trig;
         }
@@ -1898,16 +2377,24 @@ export class MonkeyGameEngine {
         ix = this.joyVec.x;
         iz = this.joyVec.y;
         sprint = this.mobileSprint;
+        if (this.cheats.fly && Math.abs(iz) > 0.15) {
+          flyVertical = Math.sin(this.pitch) * -iz;
+        }
       } else {
         if (this.keys['KeyW'] || this.keys['ArrowUp']) iz -= 1;
         if (this.keys['KeyS'] || this.keys['ArrowDown']) iz += 1;
         if (this.keys['KeyA'] || this.keys['ArrowLeft']) ix -= 1;
         if (this.keys['KeyD'] || this.keys['ArrowRight']) ix += 1;
         sprint = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
-        if (this.keys['Space']) this.jumpBufferTimer = 0.16;
+        if (this.cheats.fly) {
+          if (this.keys['Space']) flyVertical += 1;
+          if (this.keys['ControlLeft'] || this.keys['KeyZ']) flyVertical -= 1;
+        } else if (this.keys['Space']) {
+          this.jumpBufferTimer = 0.16;
+        }
       }
     } else {
-      // Zero arms: CANNOT jump or walk!
+      // Zero arms or knocked down: CANNOT jump or walk!
       this.jumpBufferTimer = 0;
     }
 
@@ -1916,23 +2403,27 @@ export class MonkeyGameEngine {
       ix /= il;
       iz /= il;
     }
-    const moving = il > 0.1 && armCount > 0;
+    const moving = il > 0.1 && canControl;
 
     if (sprint && moving && armCount === 2 && this.stamina > 0) this.stamina = Math.max(0, this.stamina - dt * 20);
     else this.stamina = Math.min(100, this.stamina + dt * 16);
 
     // One arm left -> noticeably slower crawl & cannot sprint!
-    const armSpeedScale = armCount === 2 ? 1.0 : armCount === 1 ? 0.52 : 0.0;
-    const speedBonus = this.save.ownedShopItems.includes('boost_gloves') ? 1.18 : 1.0;
-    const canSprint = this.stamina > 5 && armCount === 2;
+    const armSpeedScale = this.cheats.fly ? 1.0 : armCount === 2 ? 1.0 : armCount === 1 ? 0.52 : 0.0;
+    const speedBonus = (this.save.ownedShopItems.includes('boost_gloves') ? 1.18 : 1.0) * speedCheatMul;
+    const canSprint = this.stamina > 5 && (armCount === 2 || this.cheats.fly);
     const spd = ((sprint && canSprint) ? BASE_SPRINT_SPEED : BASE_WALK_SPEED) * speedBonus * armSpeedScale;
 
     let desiredVx = 0;
     let desiredVz = 0;
-    if (armCount > 0) {
+    let desiredVy = 0;
+    if (canControl) {
       if (this.renderer.xr.isPresenting) {
         const xrCam = this.renderer.xr.getCamera();
         xrCam.getWorldDirection(_camDir);
+        if (this.cheats.fly) {
+          desiredVy += _camDir.y * -iz * spd;
+        }
         _camDir.y = 0;
         if (_camDir.lengthSq() > 0.01) _camDir.normalize();
         desiredVx = (_camDir.x * -iz + -_camDir.z * ix) * spd;
@@ -1940,24 +2431,47 @@ export class MonkeyGameEngine {
       } else {
         desiredVx = (ix * Math.cos(this.yaw) + iz * Math.sin(this.yaw)) * spd;
         desiredVz = (-ix * Math.sin(this.yaw) + iz * Math.cos(this.yaw)) * spd;
+        if (this.cheats.fly) {
+          desiredVy += Math.sin(this.pitch) * -iz * spd * 0.85;
+        }
       }
     }
 
-    const controlBlend = this.onGround ? Math.min(1, dt * 16) : Math.min(1, dt * 5.5);
+    const controlBlend = this.cheats.fly
+      ? Math.min(1, dt * 12)
+      : this.knockdownTimer > 0
+      ? Math.min(1, dt * 3.5)
+      : this.onGround
+      ? Math.min(1, dt * 16)
+      : Math.min(1, dt * 5.5);
     this.vel.x += (desiredVx - this.vel.x) * controlBlend;
     this.vel.z += (desiredVz - this.vel.z) * controlBlend;
 
-    this.vel.y -= GRAVITY * dt;
-    this.coyoteTimer = this.onGround ? 0.15 : Math.max(0, this.coyoteTimer - dt);
-    this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
-    this.gorillaPushCooldown = Math.max(0, this.gorillaPushCooldown - dt);
-
-    if (armCount > 0 && this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      this.vel.y = JUMP_VEL * (armCount === 1 ? 0.68 : 1.0) * (this.save.ownedShopItems.includes('boost_gloves') ? 1.12 : 1.0);
+    if (this.cheats.fly) {
+      desiredVy += flyVertical * 8.5 * speedCheatMul;
+      this.vel.y += (desiredVy - this.vel.y) * Math.min(1, dt * 12);
       this.onGround = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
-      this.sfx.playGorillaSlap(true);
+      this.gorillaPushCooldown = Math.max(0, this.gorillaPushCooldown - dt);
+    } else {
+      this.vel.y -= GRAVITY * dt;
+      this.coyoteTimer = this.onGround ? 0.15 : Math.max(0, this.coyoteTimer - dt);
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+      this.gorillaPushCooldown = Math.max(0, this.gorillaPushCooldown - dt);
+
+      if (canControl && armCount > 0 && this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+        const jumpCheat = this.cheats.speedBoost ? 1.28 : 1.0;
+        this.vel.y =
+          JUMP_VEL *
+          (armCount === 1 ? 0.68 : 1.0) *
+          (this.save.ownedShopItems.includes('boost_gloves') ? 1.12 : 1.0) *
+          jumpCheat;
+        this.onGround = false;
+        this.coyoteTimer = 0;
+        this.jumpBufferTimer = 0;
+        this.sfx.playGorillaSlap(true);
+      }
     }
 
     // Sub-stepped horizontal movement prevents tunneling through walls or leaving the map!
@@ -1974,13 +2488,13 @@ export class MonkeyGameEngine {
     this.pos.y += this.vel.y * dt;
     const wasG = this.onGround;
     const grounded = this.resolveVertical();
-    this.onGround = grounded;
-    if (!wasG && grounded) {
+    this.onGround = this.cheats.fly ? false : grounded;
+    if (!wasG && grounded && !this.cheats.fly) {
       this.camShake = Math.min(0.25, Math.abs(this.vel.y) * 0.016);
     }
     if (grounded && this.vel.y < 0) this.vel.y = 0;
 
-    // Strict sealed facility boundary clamp! (Impossible to leave map)
+    // Strict sealed facility & winter courtyard boundary clamp! (Impossible to leave map)
     this.clampInsideFacility();
 
     const tNoise = moving ? (canSprint && sprint ? 0.85 : 0.48) : 0.05;
@@ -1998,7 +2512,7 @@ export class MonkeyGameEngine {
     const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
 
     // Arm-pushing rhythmic stroke & slap sound (Gorilla Tag propulsion!)
-    if ((moving || horizSpeed > 0.35) && armCount > 0) {
+    if ((moving || horizSpeed > 0.35) && armCount > 0 && this.knockdownTimer <= 0) {
       const rate = armCount === 1 ? 7.0 : (sprint && canSprint ? 12.8 : 9.4);
       this.headBobPhase += dt * (grounded ? rate : rate * 0.55);
       if (grounded) {
@@ -2014,12 +2528,15 @@ export class MonkeyGameEngine {
     this.camStepOffset *= Math.pow(0.001, dt);
     if (Math.abs(this.camStepOffset) < 0.005) this.camStepOffset = 0;
     const limpRoll = armCount === 1 && horizSpeed > 0.4 ? (this.leftArmAttached ? -0.028 : 0.028) * Math.sin(this.headBobPhase) : 0;
-    this.strafeRoll += (ix * 0.035 + limpRoll - this.strafeRoll) * Math.min(1, dt * 8);
+    const kdFactor = this.knockdownTimer > 0 ? Math.min(1, this.knockdownTimer / 0.8) : 0;
+    const targetRoll = ix * 0.035 + limpRoll + kdFactor * 0.44 * this.knockdownRollDir;
+    this.strafeRoll += (targetRoll - this.strafeRoll) * Math.min(1, dt * 8);
     this.camShake *= Math.pow(0.001, dt);
 
     this.playerRig.position.copy(this.pos);
     if (!this.renderer.xr.isPresenting) {
-      this.camera.position.set(0, P_EYE, 0);
+      const eyeY = P_EYE - kdFactor * 1.08;
+      this.camera.position.set(0, eyeY, 0);
       this.camera.position.y += Math.sin(this.headBobPhase * (armCount === 1 ? 1 : 2)) * 0.038 + this.camStepOffset;
       this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
       this.camera.rotation.z = this.strafeRoll + (Math.random() - 0.5) * this.camShake;
@@ -2029,9 +2546,25 @@ export class MonkeyGameEngine {
   }
 
   private clampInsideFacility(): void {
-    if (this.pos.y < -0.5 || this.pos.y > 14.2) {
-      this.pos.y = Math.max(0, Math.min(13.2, this.pos.y));
+    if (this.pos.y < -0.5 || this.pos.y > 16.5) {
+      this.pos.y = Math.max(0, Math.min(15.5, this.pos.y));
       this.vel.y = 0;
+    }
+    if (this.pos.z > 43.0) {
+      // Outdoor Snowy Winter Plaza (x: -45..45, z: 43..113)
+      if (this.pos.x < -45.0) {
+        this.pos.x = -45.0;
+        this.vel.x = 0;
+      }
+      if (this.pos.x > 45.0) {
+        this.pos.x = 45.0;
+        this.vel.x = 0;
+      }
+      if (this.pos.z > 113.0) {
+        this.pos.z = 113.0;
+        this.vel.z = 0;
+      }
+      return;
     }
     if (this.pos.x < -67.5) {
       this.pos.x = -67.5;
@@ -2208,7 +2741,7 @@ export class MonkeyGameEngine {
   }
 
   private triggerLethalScreamer(m: MonsterActor): void {
-    if (this.screamerActive || this.ended || isInSafeZone(this.pos.x, this.pos.z)) return;
+    if (this.cheats.godMode || this.screamerActive || this.ended || isInSafeZone(this.pos.x, this.pos.z)) return;
     this.screamerActive = true;
     this.screamerTimer = 1.05;
     this.screamerMonster = m;
@@ -2426,6 +2959,23 @@ export class MonkeyGameEngine {
     }
     this.pGeo.attributes.position.needsUpdate = true;
     this.pGeo.attributes.color.needsUpdate = true;
+
+    // Gentle Falling Winter Snowflakes (Hub & Outdoor Plaza)
+    const count = this.snowSpeeds.length;
+    for (let i = 0; i < count; i++) {
+      let sx = this.snowPositions[i * 3] + Math.sin(this.elapsed * 0.8 + i) * 0.45 * dt;
+      let sy = this.snowPositions[i * 3 + 1] - this.snowSpeeds[i] * dt;
+      let sz = this.snowPositions[i * 3 + 2] + Math.cos(this.elapsed * 0.6 + i * 0.7) * 0.35 * dt;
+      if (sy < 0.06) {
+        sy = 16.5;
+        sx = (Math.random() - 0.5) * 90;
+        sz = 16 + Math.random() * 98;
+      }
+      this.snowPositions[i * 3] = sx;
+      this.snowPositions[i * 3 + 1] = sy;
+      this.snowPositions[i * 3 + 2] = sz;
+    }
+    this.snowGeo.attributes.position.needsUpdate = true;
   }
 
   private updatePropsAnimation(dt: number): void {
@@ -2436,6 +2986,31 @@ export class MonkeyGameEngine {
     (this.world.safeZoneRing.material as THREE.MeshBasicMaterial).opacity = inSafe
       ? 0.92
       : 0.5 + Math.sin(this.elapsed * 2.5) * 0.2;
+
+    // Campfire flames, warm flickering glow & sparks
+    const cf = this.world.campfire;
+    cf.light.intensity = 20 + Math.sin(this.elapsed * 19) * 3.5 + Math.cos(this.elapsed * 31) * 2.2;
+    cf.flames.forEach((fl, i) => {
+      fl.scale.y = 0.88 + Math.sin(this.elapsed * (14 + i * 3) + i) * 0.24;
+      fl.rotation.z = Math.sin(this.elapsed * 11 + i) * 0.14;
+      fl.rotation.x = Math.cos(this.elapsed * 9 + i) * 0.12;
+    });
+    this.sparkTimer += dt;
+    if (this.sparkTimer >= 0.16) {
+      this.sparkTimer = 0;
+      this.spawnBurst(cf.center.x, 0.7, cf.center.z, 0xffaa33, 2, 1.4, -0.6);
+    }
+
+    // Outdoor Hero Christmas Tree star rotation & twinkling garland lights
+    const tree = this.world.christmasTree;
+    tree.star.rotation.y += dt * 1.1;
+    tree.light.intensity = 58 + Math.sin(this.elapsed * 3.2) * 8;
+    const palette = [0xff3b3b, 0xfacc15, 0x38bdf8, 0x34d399];
+    const phaseStep = Math.floor(this.elapsed * 2.4);
+    tree.garlandMats.forEach((gm, idx) => {
+      const active = (idx + phaseStep) % 2 === 0;
+      gm.color.setHex(palette[idx % palette.length]).multiplyScalar(active ? 1.0 : 0.45);
+    });
 
     // Atmospheric lamps react to Reactor Meltdown / Monsters!
     const meltdown = this.world.reactor.cooldownUntil > Date.now();
@@ -2466,11 +3041,29 @@ export class MonkeyGameEngine {
     this.targetDroppedPart = null;
     this.targetCompanion = null;
     this.targetValve = null;
+    this.targetCampfireSeat = null;
     this.interactTarget = null;
     this.interactLabel = null;
 
+    if (this.seatedSeat) {
+      this.interactTarget = 'campfire_seat';
+      this.targetCampfireSeat = this.seatedSeat;
+      this.interactLabel = '[ E / Space ] Встать с бревна у костра';
+      return;
+    }
+
     // Without ANY arms you cannot interact with mechanisms
     if (!hasAnyArm) return;
+
+    // 0. Sittable Half-Cut Log Benches around Campfire
+    for (const seat of this.world.campfire.seats) {
+      if (Math.hypot(px - seat.pos.x, pz - seat.pos.z) < 2.45) {
+        this.interactTarget = 'campfire_seat';
+        this.targetCampfireSeat = seat;
+        this.interactLabel = '[ E ] Сесть на бревно у костра';
+        return;
+      }
+    }
 
     // 1. Iron Door buttons
     for (const door of this.world.ironDoors) {
@@ -2562,7 +3155,7 @@ export class MonkeyGameEngine {
     const compHit = this.raycaster.intersectObject(this.world.computer.screen)[0];
     if (compHit) {
       this.interactTarget = 'computer';
-      this.interactLabel = '[ E ] Терминал: Комнаты · Голосовой чат · Эвакуация';
+      this.interactLabel = '[ E ] Терминал: Комнаты · Читы · Эвакуация';
       return;
     }
 
@@ -2591,17 +3184,33 @@ export class MonkeyGameEngine {
     }
     if (dComp < 3.4 && this.interactTarget === null) {
       this.interactTarget = 'computer';
-      this.interactLabel = '[ E ] Терминал: Комнаты · Голосовой чат · Эвакуация';
+      this.interactLabel = '[ E ] Терминал: Комнаты · Читы · Эвакуация';
     }
   }
 
   public tryInteract(): void {
     if (!this.started || this.paused || this.ended || this.screamerActive) return;
+    if (this.seatedSeat) {
+      this.standUpFromSeat();
+      return;
+    }
     if (!this.leftArmAttached && !this.rightArmAttached) {
       this.callbacks.onToast('Нет рук для взаимодействия!');
       return;
     }
     if (!this.interactTarget) return;
+
+    if (this.interactTarget === 'campfire_seat' && this.targetCampfireSeat) {
+      this.seatedSeat = this.targetCampfireSeat;
+      const dx = this.seatedSeat.lookAt.x - this.seatedSeat.pos.x;
+      const dz = this.seatedSeat.lookAt.z - this.seatedSeat.pos.z;
+      this.yaw = Math.atan2(-dx, -dz);
+      this.pitch = -0.12;
+      this.vel.set(0, 0, 0);
+      this.sfx.playClick();
+      this.callbacks.onToast('Вы присели на бревно у костра (+здоровье). Space или E — встать', 2600);
+      return;
+    }
 
     if (this.interactTarget === 'door_button' && this.targetDoor) {
       this.toggleIronDoor(this.targetDoor);
@@ -2756,7 +3365,7 @@ export class MonkeyGameEngine {
   }
 
   private takeDamage(amount: number): void {
-    if (this.hurtCooldown > 0 || this.ended || this.screamerActive) return;
+    if (this.cheats.godMode || this.hurtCooldown > 0 || this.ended || this.screamerActive) return;
     if (isInSafeZone(this.pos.x, this.pos.z)) return;
     this.hp = Math.max(0, this.hp - amount);
     this.hurtCooldown = 0.6;
@@ -2879,6 +3488,8 @@ export class MonkeyGameEngine {
       reactorValvesTotal: this.world.reactor.valves.length,
       reactorCooldownSec: cooldownSec,
       vrSupported: this.vrSupported,
+      vrActive: Boolean(this.renderer?.xr?.isPresenting),
+      cheats: { ...this.cheats },
       multiplayer: this.mpSnapshot,
     });
   }
@@ -2887,15 +3498,26 @@ export class MonkeyGameEngine {
   // INPUT & QUEST 2 / 3 / 3S WEBXR SETUP
   // ============================================================
   private initXR(): void {
+    this.vrCheatMenu = new VRCheatPanel3D();
     for (let i = 0; i < 2; i++) {
       const c = this.renderer.xr.getController(i);
       c.addEventListener('connected', (e) => {
         c.userData.src = e.data;
+        this.xrPrevPos[i]?.copy(c.position);
       });
       c.addEventListener('disconnected', () => {
         c.userData.src = null;
       });
       c.addEventListener('selectstart', () => {
+        if (i === 1 && this.vrCheatMenu?.isOpen()) {
+          const act = this.vrCheatMenu.tryTriggerClick(c);
+          if (act) {
+            if (act === 'close') this.vrCheatMenu.setOpen(false, this.cheats);
+            else if (act === 'respawn') this.respawnAllBots();
+            else this.toggleCheat(act);
+            return;
+          }
+        }
         const attached = i === 0 ? this.leftArmAttached : this.rightArmAttached;
         if (!attached) return;
         if (this.interactTarget) this.tryInteract();
@@ -2904,13 +3526,21 @@ export class MonkeyGameEngine {
       this.playerRig.add(c);
       this.xrControllers.push(c);
     }
+    if (this.xrControllers[0]) this.xrControllers[0].add(this.vrCheatMenu.group);
+    if (this.xrControllers[1]) this.xrControllers[1].add(this.vrCheatMenu.laserLine);
+
     this.renderer.xr.addEventListener('sessionend', () => {
       this.xrPrevTrigger = [false, false];
       this.xrPrevA = false;
       this.xrPrevB = false;
       this.xrPrevX = false;
       this.xrPrevY = false;
+      this.xrPrevStickClick = false;
+      this.vrCheatMenu?.setOpen(false, this.cheats);
+      this.yaw = this.playerRig.rotation.y;
+      this.playerRig.rotation.y = 0;
       this.gorillaRig.setVRMode([]);
+      this.hudTimer = 1;
       this.renderer.setAnimationLoop(null);
       this.scheduleNextFrame();
     });
@@ -2977,6 +3607,7 @@ export class MonkeyGameEngine {
       this.jumpBufferTimer = 0.16;
       e.preventDefault();
     }
+    if (e.code === 'KeyC') this.callbacks.onToggleCheatPanel?.();
     if (e.code === 'KeyF') this.toggleFlashlight();
     if (e.code === 'KeyB') this.toggleFlashlightBackpack();
     if (e.code === 'KeyE') this.tryInteract();
@@ -3033,6 +3664,10 @@ export class MonkeyGameEngine {
   }
 
   public triggerMobileJump(): void {
+    if (this.cheats.fly) {
+      this.vel.y = 8.5 * (this.cheats.speedBoost ? 2.15 : 1);
+      return;
+    }
     if (!this.leftArmAttached && !this.rightArmAttached) return;
     this.jumpBufferTimer = 0.16;
   }

@@ -25,6 +25,15 @@ export interface CompanionMonkey {
   doorIgnoreTimer: number;
   stuckTimer: number;
   lastPos: THREE.Vector3;
+  aiState: 'patrol' | 'chase_player' | 'flee_monster' | 'seek_arm';
+  aggroTimer: number;
+  attackCooldown: number;
+}
+
+export interface BotCounterAttack {
+  botName: string;
+  pushX: number;
+  pushZ: number;
 }
 
 export interface DroppedBodyPart {
@@ -44,6 +53,10 @@ export interface RemoteGorillaRig {
   bodyMat: THREE.MeshStandardMaterial;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
+  leftArmMesh: THREE.Mesh;
+  rightArmMesh: THREE.Mesh;
+  leftHandMesh: THREE.Mesh;
+  rightHandMesh: THREE.Mesh;
   leftArmMat: THREE.MeshStandardMaterial;
   rightArmMat: THREE.MeshStandardMaterial;
   pickaxeMesh: THREE.Group;
@@ -54,6 +67,7 @@ export interface RemoteGorillaRig {
   voiceRing: THREE.Mesh;
   targetPos: THREE.Vector3;
   targetYaw: number;
+  armScale: number;
 }
 
 function buildPickaxeModel(tier: 'iron' | 'diamond'): { group: THREE.Group; bladeMat: THREE.MeshStandardMaterial } {
@@ -197,6 +211,9 @@ export function buildCompanionMonkeys(scene: THREE.Scene): CompanionMonkey[] {
       doorIgnoreTimer: 0,
       stuckTimer: 0,
       lastPos: s.start.clone(),
+      aiState: 'patrol',
+      aggroTimer: 0,
+      attackCooldown: 0,
     };
   });
 }
@@ -328,39 +345,127 @@ export function spawnDroppedPartMesh(
   };
 }
 
+const _botFleeTarget = new THREE.Vector3();
+
 export function updateCompanions(
   companions: CompanionMonkey[],
   dt: number,
-  colliders: THREE.Box3[]
-): void {
+  colliders: THREE.Box3[],
+  playerPos: THREE.Vector3,
+  playerAlive: boolean,
+  monsterPositions: THREE.Vector3[],
+  droppedParts: DroppedBodyPart[]
+): BotCounterAttack[] {
+  const hits: BotCounterAttack[] = [];
+
   for (const m of companions) {
     if (!m.alive) continue;
     m.doorIgnoreTimer = Math.max(0, m.doorIgnoreTimer - dt);
+    m.aggroTimer = Math.max(0, m.aggroTimer - dt);
+    m.attackCooldown = Math.max(0, m.attackCooldown - dt);
 
-    // Gorilla without ANY arms cannot walk!
+    // Gorilla without ANY arms cannot walk or fight!
     if (!m.leftArmAttached && !m.rightArmAttached) {
       m.leftArmPivot.visible = false;
       m.rightArmPivot.visible = false;
       m.group.position.y = 0;
+      m.aiState = 'patrol';
       continue;
     }
 
-    const armSpeedFactor = m.leftArmAttached && m.rightArmAttached ? 3.5 : 2.1;
-    m.phase += dt * 7;
+    const baseSpeed = m.leftArmAttached && m.rightArmAttached ? 3.8 : 2.25;
+    let speed = baseSpeed;
+    let goal: THREE.Vector3 = NAV_NODES[m.routeNodes[m.routeIdx]];
+    let allowSafe = false;
 
-    const goal = NAV_NODES[m.routeNodes[m.routeIdx]];
+    // 1. Retaliate against player if provoked!
+    if (m.aggroTimer > 0 && playerAlive) {
+      m.aiState = 'chase_player';
+      goal = playerPos;
+      speed = baseSpeed * 1.48;
+      allowSafe = true;
+
+      const pdx = playerPos.x - m.group.position.x;
+      const pdz = playerPos.z - m.group.position.z;
+      const pDist = Math.hypot(pdx, pdz);
+      if (pDist < 2.15 && Math.abs(playerPos.y - m.group.position.y) < 2.1 && m.attackCooldown <= 0) {
+        m.attackCooldown = 1.65;
+        const len = pDist || 1;
+        hits.push({
+          botName: m.name,
+          pushX: pdx / len,
+          pushZ: pdz / len,
+        });
+      }
+    } else {
+      // 2. Evade nearby horror monsters
+      let nearestMob: THREE.Vector3 | null = null;
+      let nearestMobDist = 9.5;
+      for (const mp of monsterPositions) {
+        const md = mp.distanceTo(m.group.position);
+        if (md < nearestMobDist) {
+          nearestMobDist = md;
+          nearestMob = mp;
+        }
+      }
+
+      if (nearestMob) {
+        m.aiState = 'flee_monster';
+        const fdx = m.group.position.x - nearestMob.x;
+        const fdz = m.group.position.z - nearestMob.z;
+        const fl = Math.hypot(fdx, fdz) || 1;
+        _botFleeTarget.set(m.group.position.x + (fdx / fl) * 6, 0, m.group.position.z + (fdz / fl) * 6);
+        goal = _botFleeTarget;
+        speed = baseSpeed * 1.38;
+      } else if (!m.leftArmAttached || !m.rightArmAttached) {
+        // 3. Seek nearest dropped arm to reattach!
+        let bestArm: DroppedBodyPart | null = null;
+        let bestArmDist = 14.0;
+        for (const p of droppedParts) {
+          if (p.kind !== 'arm') continue;
+          const ad = p.position.distanceTo(m.group.position);
+          if (ad < bestArmDist) {
+            bestArmDist = ad;
+            bestArm = p;
+          }
+        }
+        if (bestArm) {
+          m.aiState = 'seek_arm';
+          goal = bestArm.position;
+          speed = baseSpeed * 1.15;
+          allowSafe = true;
+        } else {
+          m.aiState = 'patrol';
+        }
+      } else {
+        m.aiState = 'patrol';
+      }
+    }
+
+    m.phase += dt * (m.aiState === 'chase_player' ? 12.5 : m.aiState === 'flee_monster' ? 11 : 7.5);
+
     const dx = goal.x - m.group.position.x;
     const dz = goal.z - m.group.position.z;
-    if (Math.hypot(dx, dz) < 1.5) {
+    const dist = Math.hypot(dx, dz);
+
+    if (m.aiState === 'patrol' && dist < 1.5) {
       m.routeIdx = (m.routeIdx + 1) % m.routeNodes.length;
       m.stuckTimer = 0;
-    } else {
-      moveMobToward(m.group, goal, armSpeedFactor, dt, colliders, 0.42);
-      if (m.group.position.distanceTo(m.lastPos) < 0.05 * (dt * 60)) {
+    } else if (dist > 0.6) {
+      moveMobToward(m.group, goal, speed, dt, colliders, 0.42, allowSafe);
+      if (m.group.position.distanceTo(m.lastPos) < 0.045 * (dt * 60)) {
         m.stuckTimer += dt;
-        if (m.stuckTimer > 0.7) {
+        if (m.stuckTimer > 0.65) {
           m.stuckTimer = 0;
-          m.routeIdx = (m.routeIdx + 1) % m.routeNodes.length;
+          if (m.aiState === 'patrol') {
+            m.routeIdx = (m.routeIdx + 1) % m.routeNodes.length;
+          } else {
+            // Side-step slightly when blocked while chasing/fleeing
+            const sideSign = Math.random() < 0.5 ? 1 : -1;
+            const sx = m.group.position.x + (-dz / (dist || 1)) * sideSign * 0.45;
+            const sz = m.group.position.z + (dx / (dist || 1)) * sideSign * 0.45;
+            moveMobToward(m.group, _botFleeTarget.set(sx, 0, sz), speed, dt, colliders, 0.42, allowSafe);
+          }
         }
       } else {
         m.stuckTimer = 0;
@@ -368,13 +473,16 @@ export function updateCompanions(
       m.lastPos.copy(m.group.position);
     }
 
-    m.group.position.y = Math.abs(Math.sin(m.phase)) * 0.22;
-    m.leftArmPivot.rotation.x = Math.sin(m.phase) * 0.8;
-    m.rightArmPivot.rotation.x = -Math.sin(m.phase) * 0.8;
+    const attackSwingBoost = m.aiState === 'chase_player' ? 1.25 : 0.85;
+    m.group.position.y = Math.abs(Math.sin(m.phase)) * (m.aiState === 'chase_player' ? 0.28 : 0.2);
+    m.leftArmPivot.rotation.x = Math.sin(m.phase) * attackSwingBoost;
+    m.rightArmPivot.rotation.x = -Math.sin(m.phase) * attackSwingBoost;
     m.leftArmPivot.visible = m.leftArmAttached;
     m.rightArmPivot.visible = m.rightArmAttached;
     m.pickaxeMesh.visible = m.hasPickaxe !== 'none' && m.rightArmAttached;
   }
+
+  return hits;
 }
 
 export function createRemoteGorillaRig(scene: THREE.Scene, state: RemotePlayerState): RemoteGorillaRig {
@@ -406,11 +514,13 @@ export function createRemoteGorillaRig(scene: THREE.Scene, state: RemotePlayerSt
     hand.position.y = -0.68;
     p.add(hand);
     g.add(p);
-    return p;
+    return { pivot: p, armMesh: arm, handMesh: hand };
   };
 
-  const leftArmPivot = makePivot(-1, leftArmMat);
-  const rightArmPivot = makePivot(1, rightArmMat);
+  const leftBuilt = makePivot(-1, leftArmMat);
+  const rightBuilt = makePivot(1, rightArmMat);
+  const leftArmPivot = leftBuilt.pivot;
+  const rightArmPivot = rightBuilt.pivot;
   const { group: pickaxeMesh, bladeMat: pickaxeBladeMat } = buildPickaxeModel('iron');
   pickaxeMesh.position.set(0, -0.68, -0.14);
   pickaxeMesh.rotation.x = -Math.PI / 2;
@@ -458,12 +568,16 @@ export function createRemoteGorillaRig(scene: THREE.Scene, state: RemotePlayerSt
   g.position.set(state.x, state.y, state.z);
   scene.add(g);
 
-  return {
+  const rig: RemoteGorillaRig = {
     id: state.id,
     group: g,
     bodyMat,
     leftArmPivot,
     rightArmPivot,
+    leftArmMesh: leftBuilt.armMesh,
+    rightArmMesh: rightBuilt.armMesh,
+    leftHandMesh: leftBuilt.handMesh,
+    rightHandMesh: rightBuilt.handMesh,
     leftArmMat,
     rightArmMat,
     pickaxeMesh,
@@ -474,5 +588,49 @@ export function createRemoteGorillaRig(scene: THREE.Scene, state: RemotePlayerSt
     voiceRing,
     targetPos: new THREE.Vector3(state.x, state.y, state.z),
     targetYaw: state.yaw,
+    armScale: 1,
   };
+  applyRemoteArmScale(rig, state.armLengthScale || 1);
+  return rig;
+}
+
+export function applyRemoteArmScale(rig: RemoteGorillaRig, scale: number): void {
+  const safeScale = Math.max(0.5, Math.min(4, scale || 1));
+  if (Math.abs(rig.armScale - safeScale) < 0.01) return;
+  rig.armScale = safeScale;
+  rig.leftArmMesh.scale.set(1, safeScale, 1);
+  rig.rightArmMesh.scale.set(1, safeScale, 1);
+  rig.leftArmMesh.position.y = -0.32 * safeScale;
+  rig.rightArmMesh.position.y = -0.32 * safeScale;
+  rig.leftHandMesh.position.y = -0.68 * safeScale;
+  rig.rightHandMesh.position.y = -0.68 * safeScale;
+  rig.pickaxeMesh.position.y = -0.68 * safeScale;
+  rig.flashlightMesh.position.y = -0.68 * safeScale;
+}
+
+export function respawnCompanions(companions: CompanionMonkey[]): void {
+  const starts = [
+    new THREE.Vector3(3.5, 0, 20),
+    new THREE.Vector3(40, 0, 25),
+    new THREE.Vector3(-6, 0, -14),
+  ];
+  companions.forEach((m, idx) => {
+    m.alive = true;
+    m.hp = 100;
+    m.leftArmAttached = true;
+    m.rightArmAttached = true;
+    m.leftArmPivot.visible = true;
+    m.rightArmPivot.visible = true;
+    setCompanionArmColor(m, 'left', m.colorHex);
+    setCompanionArmColor(m, 'right', m.colorHex);
+    m.group.visible = true;
+    m.doorIgnoreTimer = 1.0;
+    m.stuckTimer = 0;
+    m.aiState = 'patrol';
+    m.aggroTimer = 0;
+    m.attackCooldown = 0;
+    const pos = starts[idx] || starts[0];
+    m.group.position.copy(pos);
+    m.lastPos.copy(pos);
+  });
 }

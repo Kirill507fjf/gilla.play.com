@@ -1,11 +1,22 @@
 import { MultiplayerSnapshot, RemotePlayerState, SharedDropPayload } from '../types/game';
 
+export interface PlayerHitPayload {
+  fromId: string;
+  fromName: string;
+  damage: number;
+  knockX: number;
+  knockY: number;
+  knockZ: number;
+}
+
 export interface MultiplayerCallbacks {
   onSnapshot: (snap: MultiplayerSnapshot) => void;
   onDoorSync: (doorId: string, isClosed: boolean) => void;
   onReactorSync: (valves: number[], cooldownUntil: number, explodedNow: boolean) => void;
   onDropSpawn: (drop: SharedDropPayload) => void;
   onDropTake: (dropId: string) => void;
+  onPlayerHit?: (hit: PlayerHitPayload) => void;
+  onPlayerHitFx?: (targetId: string) => void;
   onPlayerLeft: (id: string) => void;
   onToast: (msg: string, dur?: number) => void;
 }
@@ -246,6 +257,26 @@ export class MultiplayerClient {
     this.ws.send(JSON.stringify({ type: 'drop:take', dropId }));
   }
 
+  public sendPlayerHit(
+    targetId: string,
+    damage: number,
+    knockX: number,
+    knockY: number,
+    knockZ: number
+  ): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.roomCode) return;
+    this.ws.send(
+      JSON.stringify({
+        type: 'player:hit',
+        targetId,
+        damage,
+        knockX,
+        knockY,
+        knockZ,
+      })
+    );
+  }
+
   public getRemotePlayers(): RemotePlayerState[] {
     return Array.from(this.players.values());
   }
@@ -379,6 +410,23 @@ export class MultiplayerClient {
 
     if (type === 'drop:take') {
       this.cb.onDropTake(String(msg.dropId || ''));
+      return;
+    }
+
+    if (type === 'player:hit') {
+      this.cb.onPlayerHit?.({
+        fromId: String(msg.fromId || ''),
+        fromName: String(msg.fromName || 'Горилла'),
+        damage: Number(msg.damage || 30),
+        knockX: Number(msg.knockX || 0),
+        knockY: Number(msg.knockY || 4),
+        knockZ: Number(msg.knockZ || 0),
+      });
+      return;
+    }
+
+    if (type === 'player:hit_fx') {
+      this.cb.onPlayerHitFx?.(String(msg.targetId || ''));
       return;
     }
 

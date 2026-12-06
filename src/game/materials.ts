@@ -12,6 +12,11 @@ export interface MaterialLibrary {
   mineRock: THREE.MeshStandardMaterial;
   mineFloor: THREE.MeshStandardMaterial;
   wood: THREE.MeshStandardMaterial;
+  snow: THREE.MeshStandardMaterial;
+  bark: THREE.MeshStandardMaterial;
+  spruceDark: THREE.MeshStandardMaterial;
+  spruceMid: THREE.MeshStandardMaterial;
+  ember: THREE.MeshStandardMaterial;
   safeGlow: THREE.MeshBasicMaterial;
   safeRing: THREE.MeshBasicMaterial;
   emissiveBlue: THREE.MeshBasicMaterial;
@@ -152,6 +157,35 @@ export function createMaterialLibrary(maxAniso: number): MaterialLibrary {
   });
   textures.push(woodDiff);
 
+  const snowDiff = makeCanvasTex(256, 256, maxAniso, (g, w, h) => {
+    g.fillStyle = '#dbeafe';
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 900; i++) {
+      const shade = 212 + Math.floor(Math.random() * 43);
+      g.fillStyle = `rgba(${shade - 6},${shade},${Math.min(255, shade + 10)},0.45)`;
+      g.fillRect(Math.random() * w, Math.random() * h, 5, 5);
+    }
+    for (let i = 0; i < 120; i++) {
+      g.fillStyle = 'rgba(255,255,255,0.65)';
+      g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+    }
+  });
+  textures.push(snowDiff);
+
+  const barkDiff = makeCanvasTex(128, 128, maxAniso, (g, w, h) => {
+    g.fillStyle = '#3d2718';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#24150c';
+    g.lineWidth = 4;
+    for (let x = 6; x < w; x += 14) {
+      g.beginPath();
+      g.moveTo(x, 0);
+      g.lineTo(x + (Math.random() - 0.5) * 8, h);
+      g.stroke();
+    }
+  });
+  textures.push(barkDiff);
+
   return {
     floor: new THREE.MeshStandardMaterial({ map: fDiff, roughness: 0.72, metalness: 0.22 }),
     concrete: new THREE.MeshStandardMaterial({ map: cDiff, roughness: 0.86, metalness: 0.08 }),
@@ -164,6 +198,16 @@ export function createMaterialLibrary(maxAniso: number): MaterialLibrary {
     mineRock: new THREE.MeshStandardMaterial({ map: rockDiff, roughness: 0.9, metalness: 0.05 }),
     mineFloor: new THREE.MeshStandardMaterial({ map: mineFloorDiff, roughness: 0.92, metalness: 0.04 }),
     wood: new THREE.MeshStandardMaterial({ map: woodDiff, roughness: 0.84, metalness: 0.02 }),
+    snow: new THREE.MeshStandardMaterial({ map: snowDiff, roughness: 0.78, metalness: 0.04 }),
+    bark: new THREE.MeshStandardMaterial({ map: barkDiff, roughness: 0.92, metalness: 0.02 }),
+    spruceDark: new THREE.MeshStandardMaterial({ color: 0x0f3b26, roughness: 0.86, metalness: 0.04, flatShading: true }),
+    spruceMid: new THREE.MeshStandardMaterial({ color: 0x175234, roughness: 0.82, metalness: 0.04, flatShading: true }),
+    ember: new THREE.MeshStandardMaterial({
+      color: 0x2a0c06,
+      emissive: 0xff4500,
+      emissiveIntensity: 1.4,
+      roughness: 0.7,
+    }),
     safeGlow: new THREE.MeshBasicMaterial({ color: 0x3eff9e, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false }),
     safeRing: new THREE.MeshBasicMaterial({ color: 0x3eff9e, transparent: true, opacity: 0.75, side: THREE.DoubleSide }),
     emissiveBlue: new THREE.MeshBasicMaterial({ color: 0x70b8ff }),

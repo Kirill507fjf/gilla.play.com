@@ -48,7 +48,7 @@ const INITIAL_HUD: HudSnapshot = {
   battery: 100,
   noiseLevel: 0,
   score: 0,
-  totalCores: 18,
+  totalCores: 20,
   zoneName: 'ГЛАВНЫЙ ВХОД',
   threatState: 'SAFE',
   monsterDistance: 99,
@@ -77,6 +77,14 @@ const INITIAL_HUD: HudSnapshot = {
   reactorValvesTotal: 10,
   reactorCooldownSec: 0,
   vrSupported: false,
+  vrActive: false,
+  cheats: {
+    fly: false,
+    longArms: false,
+    speedBoost: false,
+    onePunch: false,
+    godMode: false,
+  },
   multiplayer: {
     connected: false,
     roomCode: null,
@@ -98,6 +106,7 @@ function MonkeyGameView() {
   const [save, setSave] = useState<PersistentSave>(() => loadPersistentSave());
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [cheatPanelOpen, setCheatPanelOpen] = useState(false);
   const [endStats, setEndStats] = useState<EndStats | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [damageFlash, setDamageFlash] = useState(false);
@@ -129,6 +138,9 @@ function MonkeyGameView() {
           setDamageFlash(true);
           if (dmgTimerRef.current) clearTimeout(dmgTimerRef.current);
           dmgTimerRef.current = window.setTimeout(() => setDamageFlash(false), 180);
+        },
+        onToggleCheatPanel: () => {
+          setCheatPanelOpen((prev) => !prev);
         },
       });
       engineRef.current = engine;
@@ -189,6 +201,11 @@ function MonkeyGameView() {
         save={save}
         toastMsg={toastMsg}
         damageFlash={damageFlash}
+        cheatPanelOpen={cheatPanelOpen}
+        onToggleCheatPanel={() => setCheatPanelOpen((prev) => !prev)}
+        onToggleCheat={(key) => engineRef.current?.toggleCheat(key)}
+        onResetCheats={() => engineRef.current?.resetCheats()}
+        onRespawnBots={() => engineRef.current?.respawnAllBots()}
         onToggleMute={handleToggleMute}
         onToggleVoiceMute={() => engineRef.current?.toggleVoiceMute()}
         onEnterVR={() => void engineRef.current?.enterVR()}
@@ -270,6 +287,9 @@ function MonkeyGameView() {
             setActiveModal(null);
             engineRef.current?.triggerEvacuation();
           }}
+          onToggleCheat={(key) => engineRef.current?.toggleCheat(key)}
+          onResetCheats={() => engineRef.current?.resetCheats()}
+          onRespawnBots={() => engineRef.current?.respawnAllBots()}
           onClose={handleCloseModal}
         />
       )}

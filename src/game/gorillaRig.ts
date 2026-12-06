@@ -34,6 +34,7 @@ export class GorillaRig {
   private flashlightHand: 'left' | 'right' = 'left';
   private flashlightVisibleInHand = false;
   private idleTime = 0;
+  private longArms = false;
 
   constructor(camera: THREE.Camera) {
     this.camera = camera;
@@ -284,6 +285,20 @@ export class GorillaRig {
     }
   }
 
+  public setLongArms(enabled: boolean): void {
+    if (this.longArms === enabled) return;
+    this.longArms = enabled;
+    const scale = enabled ? 2.6 : 1.0;
+
+    for (const arm of [this.leftArm, this.rightArm]) {
+      arm.forearm.scale.set(1, scale, 1);
+      arm.forearm.position.set(0, enabled ? -0.06 : -0.02, enabled ? -0.46 : -0.14);
+      arm.wristBand.position.set(arm.side * -0.02, enabled ? -0.04 : -0.01, enabled ? -0.84 : -0.26);
+      arm.hand.position.set(arm.side * -0.04, enabled ? -0.02 : 0.02, enabled ? -0.96 : -0.34);
+    }
+    this.pickaxeGroup.position.set(-0.04, enabled ? 0.0 : 0.04, enabled ? -0.98 : -0.36);
+  }
+
   public triggerSwing(hand: 'left' | 'right'): void {
     const arm = hand === 'left' ? this.leftArm : this.rightArm;
     if (!arm.attached) return;
@@ -303,6 +318,7 @@ export class GorillaRig {
 
     const normSpeed = armCount === 1 ? 3.0 : 5.4;
     const pushAmt = Math.min(1, movingSpeed / normSpeed);
+    const reachMul = this.longArms ? 1.55 : 1.0;
 
     const arms = [this.leftArm, this.rightArm];
     for (const arm of arms) {
@@ -317,8 +333,8 @@ export class GorillaRig {
         const punch = Math.sin(t * Math.PI);
         arm.root.position.set(
           baseX - arm.side * punch * 0.09,
-          baseY + punch * 0.14,
-          baseZ - punch * 0.3
+          baseY + punch * 0.14 * reachMul,
+          baseZ - punch * 0.3 * reachMul
         );
         arm.root.rotation.set(-punch * 0.92, arm.side * punch * 0.28, arm.side * punch * 0.22);
       } else if (pushAmt > 0.04) {
@@ -326,8 +342,8 @@ export class GorillaRig {
         const phase = bobPhase + (arm.side < 0 ? 0 : Math.PI);
         const sinP = Math.sin(phase);
         const cosP = Math.cos(phase);
-        const reachY = sinP * 0.16 * pushAmt + (inAir ? 0.13 : 0);
-        const pullZ = cosP * 0.21 * pushAmt;
+        const reachY = sinP * 0.16 * pushAmt * reachMul + (inAir ? 0.13 : 0);
+        const pullZ = cosP * 0.21 * pushAmt * reachMul;
         const sweepX = sinP * 0.04 * arm.side * pushAmt;
 
         arm.root.position.set(baseX + sweepX, baseY + reachY, baseZ + pullZ);

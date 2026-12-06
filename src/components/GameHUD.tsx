@@ -2,25 +2,37 @@ import React, { useRef } from 'react';
 import {
   Backpack,
   Coins,
+  Feather,
   Flashlight,
+  Gauge,
   Hand,
   Headset,
   Mic,
   MicOff,
+  RotateCcw,
   Scissors,
+  Shield,
+  SlidersHorizontal,
   Sparkles,
+  Swords,
   Users,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from 'lucide-react';
-import { HudSnapshot, PersistentSave } from '../types/game';
+import { CheatState, HudSnapshot, PersistentSave } from '../types/game';
 
 interface GameHUDProps {
   hud: HudSnapshot;
   save: PersistentSave;
   toastMsg: string | null;
   damageFlash: boolean;
+  cheatPanelOpen: boolean;
+  onToggleCheatPanel: () => void;
+  onToggleCheat: (key: keyof CheatState) => void;
+  onResetCheats: () => void;
+  onRespawnBots: () => void;
   onToggleMute: () => void;
   onToggleVoiceMute: () => void;
   onEnterVR: () => void;
@@ -42,6 +54,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   save,
   toastMsg,
   damageFlash,
+  cheatPanelOpen,
+  onToggleCheatPanel,
+  onToggleCheat,
+  onResetCheats,
+  onRespawnBots,
   onToggleMute,
   onToggleVoiceMute,
   onEnterVR,
@@ -81,6 +98,51 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const noArms = !hud.leftArmAttached && !hud.rightArmAttached;
   const cdMin = String(Math.floor(hud.reactorCooldownSec / 60)).padStart(2, '0');
   const cdSec = String(hud.reactorCooldownSec % 60).padStart(2, '0');
+  const activeCheatsCount = Object.values(hud.cheats).filter(Boolean).length;
+
+  const cheatItems: Array<{
+    key: keyof CheatState;
+    label: string;
+    hint: string;
+    icon: React.ReactNode;
+    accent: string;
+  }> = [
+    {
+      key: 'fly',
+      label: 'Fly · Полёт',
+      hint: 'Space вверх / Ctrl вниз / взгляд',
+      icon: <Feather className="w-3.5 h-3.5" />,
+      accent: 'text-[#38bdf8] border-[#38bdf8]/60 bg-[#0b233d]',
+    },
+    {
+      key: 'longArms',
+      label: 'Long Arms · Длинные руки',
+      hint: 'Руки x2.6 + дальний удар',
+      icon: <Hand className="w-3.5 h-3.5" />,
+      accent: 'text-[#a855f7] border-[#a855f7]/60 bg-[#23103a]',
+    },
+    {
+      key: 'speedBoost',
+      label: 'Speed · Ускорение',
+      hint: 'Скорость и прыжок x2.15',
+      icon: <Gauge className="w-3.5 h-3.5" />,
+      accent: 'text-[#34d399] border-[#34d399]/60 bg-[#06291e]',
+    },
+    {
+      key: 'onePunch',
+      label: 'Убойный удар (1-Hit)',
+      hint: 'Валит игроков и ботов с 1 удара',
+      icon: <Swords className="w-3.5 h-3.5" />,
+      accent: 'text-[#fb7185] border-[#f43f5e]/60 bg-[#320c18]',
+    },
+    {
+      key: 'godMode',
+      label: 'Бессмертие (God)',
+      hint: 'Защита от монстров, дверей, PvP',
+      icon: <Shield className="w-3.5 h-3.5" />,
+      accent: 'text-[#facc15] border-[#facc15]/60 bg-[#2c2107]',
+    },
+  ];
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
@@ -278,8 +340,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={onToggleCheatPanel}
+            title="Бесплатная чит-панель (C)"
+            className={`pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+              cheatPanelOpen || activeCheatsCount > 0
+                ? 'bg-[#2a1045]/95 border-[#a855f7]/70 text-[#e9d5ff]'
+                : 'bg-[#070e1c]/90 border-white/15 text-[#cbd5e1] hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#c084fc]" />
+            ЧИТЫ
+            {activeCheatsCount > 0 && (
+              <span className="px-1 rounded bg-[#a855f7] text-[#050911] text-[10px] font-mono-num">
+                {activeCheatsCount}
+              </span>
+            )}
+          </button>
+
           {hud.multiplayer.roomCode && (
             <button
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={onToggleVoiceMute}
               title="Голосовой чат (V)"
               className={`pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
@@ -296,21 +378,95 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           {(hud.vrSupported || hud.detectedDevice === 'vr_quest') && (
             <button
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={onEnterVR}
               className="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#10203a]/90 border border-[#38bdf8]/50 text-[11px] font-bold text-[#38bdf8] cursor-pointer"
             >
               <Headset className="w-3.5 h-3.5" />
-              VR
+              VR 360°
             </button>
           )}
 
           <button
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={onToggleMute}
             className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#070e1c]/90 border border-white/15 text-[11px] text-[#cbd5e1] hover:text-white cursor-pointer"
           >
             {save.settings.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
         </div>
+
+        {/* Compact Free Cheat Panel */}
+        {cheatPanelOpen && (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="pointer-events-auto mt-1 w-[244px] rounded-xl bg-[#070e1c]/96 border border-[#a855f7]/45 p-2.5 shadow-2xl space-y-2"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-bold tracking-wide text-[#e9d5ff]">ЧИТ-ПАНЕЛЬ</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#06291e] border border-[#34d399]/50 text-[9px] font-bold text-[#34d399]">
+                  БЕСПЛАТНО
+                </span>
+              </div>
+              <button
+                onClick={onToggleCheatPanel}
+                className="p-0.5 rounded text-[#94a3b8] hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              {cheatItems.map((item) => {
+                const active = hud.cheats[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    onClick={() => onToggleCheat(item.key)}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                      active
+                        ? item.accent
+                        : 'bg-white/5 border-white/10 text-[#cbd5e1] hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="shrink-0">{item.icon}</span>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold leading-tight truncate">{item.label}</div>
+                        <div className="text-[9px] text-[#94a3b8] truncate">{item.hint}</div>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                        active ? 'bg-white text-[#050911]' : 'bg-black/40 text-[#94a3b8]'
+                      }`}
+                    >
+                      {active ? 'ВКЛ' : 'ВЫКЛ'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-white/10">
+              <button
+                onClick={onRespawnBots}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-[#06291e] hover:bg-[#0a3d2d] border border-[#34d399]/40 text-[10px] font-bold text-[#34d399] cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Ботов назад
+              </button>
+              <button
+                onClick={onResetCheats}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[10px] font-bold text-[#cbd5e1] cursor-pointer"
+              >
+                Сбросить всё
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Center Crosshair */}
@@ -337,19 +493,58 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* Phone & Tablet Multi-Touch Controls ONLY when on Touch Devices */}
+      {/* Phone & Tablet Multi-Touch Controls: Full-Screen Drag Look + Thumb-Friendly Cluster */}
       {isTouch && (
         <div className="fixed inset-0 pointer-events-none">
+          {/* Full-screen invisible drag-to-look surface (press anywhere to turn!) */}
+          <div
+            onTouchStart={(e) => {
+              if (lookTouchRef.current.id !== null) return;
+              for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (t.identifier !== joyTouchIdRef.current) {
+                  lookTouchRef.current = { id: t.identifier, x: t.clientX, y: t.clientY };
+                  break;
+                }
+              }
+            }}
+            onTouchMove={(e) => {
+              const touch = Array.from(e.touches).find((t) => t.identifier === lookTouchRef.current.id);
+              if (!touch) return;
+              const touchSens = isTablet ? 3.2 : 3.8;
+              onMobileLook(
+                (touch.clientX - lookTouchRef.current.x) * touchSens,
+                (touch.clientY - lookTouchRef.current.y) * touchSens
+              );
+              lookTouchRef.current.x = touch.clientX;
+              lookTouchRef.current.y = touch.clientY;
+            }}
+            onTouchEnd={(e) => {
+              if (Array.from(e.changedTouches).some((t) => t.identifier === lookTouchRef.current.id)) {
+                lookTouchRef.current.id = null;
+              }
+            }}
+            onTouchCancel={(e) => {
+              if (Array.from(e.changedTouches).some((t) => t.identifier === lookTouchRef.current.id)) {
+                lookTouchRef.current.id = null;
+              }
+            }}
+            className="pointer-events-auto fixed inset-0 z-0 touch-none"
+          />
+
+          {/* Ergonomic Left Thumb Joystick positioned close to corner */}
           <div
             ref={joyRef}
             onTouchStart={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               if (joyTouchIdRef.current === null && e.changedTouches.length > 0) {
                 joyTouchIdRef.current = e.changedTouches[0].identifier;
               }
             }}
             onTouchMove={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               const el = joyRef.current;
               const knob = knobRef.current;
               if (!el || !knob) return;
@@ -370,6 +565,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onMobileJoy(dx / max, dy / max);
             }}
             onTouchEnd={(e) => {
+              e.stopPropagation();
               const ended = Array.from(e.changedTouches).some((t) => t.identifier === joyTouchIdRef.current);
               if (ended || e.touches.length === 0) {
                 joyTouchIdRef.current = null;
@@ -377,44 +573,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 onMobileJoy(0, 0);
               }
             }}
-            className={`pointer-events-auto absolute bottom-5 left-5 ${
-              isTablet ? 'w-36 h-36' : 'w-32 h-32'
-            } rounded-full bg-white/10 border border-[#38bdf8]/50 flex items-center justify-center`}
+            className={`pointer-events-auto z-20 absolute bottom-3 left-3 ${
+              isTablet ? 'w-32 h-32' : 'w-28 h-28'
+            } rounded-full bg-white/10 border border-[#38bdf8]/55 flex items-center justify-center touch-none`}
           >
-            <div ref={knobRef} className="w-12 h-12 rounded-full bg-[#38bdf8]/80" />
+            <div ref={knobRef} className="w-11 h-11 rounded-full bg-[#38bdf8]/85 shadow-lg" />
           </div>
 
+          {/* Ergonomic Right Thumb Action Cluster (right next to right thumb!) */}
           <div
-            onTouchStart={(e) => {
-              const t = e.changedTouches[0];
-              lookTouchRef.current = { id: t.identifier, x: t.clientX, y: t.clientY };
-            }}
-            onTouchMove={(e) => {
-              const touch = Array.from(e.touches).find((t) => t.identifier === lookTouchRef.current.id);
-              if (!touch) return;
-              onMobileLook((touch.clientX - lookTouchRef.current.x) * 1.6, (touch.clientY - lookTouchRef.current.y) * 1.6);
-              lookTouchRef.current.x = touch.clientX;
-              lookTouchRef.current.y = touch.clientY;
-            }}
-            onTouchEnd={(e) => {
-              if (Array.from(e.changedTouches).some((t) => t.identifier === lookTouchRef.current.id)) {
-                lookTouchRef.current.id = null;
-              }
-            }}
-            className={`pointer-events-auto absolute bottom-5 right-5 ${
-              isTablet ? 'w-44 h-44' : 'w-36 h-36'
-            } rounded-full bg-white/5 border border-white/15`}
-          />
-
-          <div className={`absolute ${isTablet ? 'bottom-52' : 'bottom-44'} right-5 flex flex-col gap-2 items-end`}>
-            <div className="flex gap-2">
+            onTouchStart={(e) => e.stopPropagation()}
+            className="z-20 absolute bottom-3 right-3 flex flex-col gap-2 items-end"
+          >
+            {/* Utility & Interaction Row */}
+            <div className="flex gap-1.5 items-center">
               {hud.interactTarget && (
                 <button
                   onTouchStart={(e) => {
                     e.preventDefault();
+                    e.stopPropagation();
                     onInteract();
                   }}
-                  className="pointer-events-auto w-12 h-12 rounded-full bg-[#34d399] text-[#050911] font-bold flex items-center justify-center"
+                  className="pointer-events-auto w-12 h-12 rounded-full bg-[#34d399] text-[#050911] font-bold flex items-center justify-center shadow-lg"
                 >
                   <Zap className="w-5 h-5" />
                 </button>
@@ -423,65 +603,62 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <button
                   onTouchStart={(e) => {
                     e.preventDefault();
+                    e.stopPropagation();
                     onGraftArm();
                   }}
-                  className="pointer-events-auto w-12 h-12 rounded-full bg-[#22d3ee] text-[#050911] font-bold flex items-center justify-center"
+                  className="pointer-events-auto w-11 h-11 rounded-full bg-[#22d3ee] text-[#050911] font-bold flex items-center justify-center"
                 >
-                  <Sparkles className="w-5 h-5" />
+                  <Sparkles className="w-4 h-4" />
                 </button>
               )}
               <button
                 onTouchStart={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   onSeverOwnArm();
                 }}
-                className="pointer-events-auto w-12 h-12 rounded-full bg-[#45121d] border border-[#f43f5e]/60 text-[#fb7185] flex items-center justify-center"
+                className="pointer-events-auto w-11 h-11 rounded-full bg-[#45121d] border border-[#f43f5e]/60 text-[#fb7185] flex items-center justify-center"
               >
-                <Scissors className="w-5 h-5" />
+                <Scissors className="w-4 h-4" />
               </button>
               {hud.hasFlashlight && (
                 <button
                   onTouchStart={(e) => {
                     e.preventDefault();
+                    e.stopPropagation();
                     onToggleFlashlightBackpack();
                   }}
-                  className={`pointer-events-auto w-12 h-12 rounded-full border-2 flex items-center justify-center ${
+                  className={`pointer-events-auto w-11 h-11 rounded-full border-2 flex items-center justify-center ${
                     hud.flashlightInBackpack
                       ? 'bg-[#38bdf8] border-white text-[#050911]'
                       : 'bg-[#070e1c]/85 border-white/30 text-[#cbd5e1]'
                   }`}
                 >
-                  <Backpack className="w-5 h-5" />
+                  <Backpack className="w-4 h-4" />
                 </button>
               )}
               <button
                 onTouchStart={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   onToggleFlashlight();
                 }}
-                className={`pointer-events-auto w-12 h-12 rounded-full border-2 flex items-center justify-center ${
+                className={`pointer-events-auto w-11 h-11 rounded-full border-2 flex items-center justify-center ${
                   hud.flashlightOn
                     ? 'bg-[#facc15] border-white text-[#050911]'
                     : 'bg-[#070e1c]/85 border-[#facc15]/70 text-[#facc15]'
                 }`}
               >
-                <Flashlight className="w-5 h-5" />
-              </button>
-              <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  onGorillaSwing();
-                }}
-                className="pointer-events-auto w-12 h-12 rounded-full bg-[#f59e0b] text-[#050911] font-bold flex items-center justify-center"
-              >
-                <Hand className="w-5 h-5" />
+                <Flashlight className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex gap-2">
+            {/* Primary Thumb Arc: Run, Attack/Swing, Jump right under thumb */}
+            <div className="flex gap-2 items-end">
               <button
                 onTouchStart={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   onMobileSprint(!mobileSprint);
                 }}
                 className={`pointer-events-auto w-12 h-12 rounded-full border text-[11px] font-bold ${
@@ -493,9 +670,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 onTouchStart={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
+                  onGorillaSwing();
+                }}
+                className="pointer-events-auto w-14 h-14 rounded-full bg-[#f59e0b] border-2 border-white/50 text-[#050911] font-bold flex items-center justify-center shadow-lg"
+              >
+                <Hand className="w-6 h-6" />
+              </button>
+              <button
+                onTouchStart={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
                   onMobileJump();
                 }}
-                className="pointer-events-auto w-12 h-12 rounded-full bg-[#38bdf8]/85 border border-white/40 text-[#050911] text-[11px] font-bold"
+                className="pointer-events-auto w-14 h-14 rounded-full bg-[#38bdf8]/90 border-2 border-white/50 text-[#050911] text-xs font-black shadow-lg"
               >
                 JUMP
               </button>

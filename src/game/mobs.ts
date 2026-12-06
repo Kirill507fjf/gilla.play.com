@@ -135,7 +135,8 @@ export function moveMobToward(
   speed: number,
   dt: number,
   colliders: THREE.Box3[],
-  radius = 0.45
+  radius = 0.45,
+  allowSafeZone = false
 ): boolean {
   const mPos = group.position;
   const dx = targetPos.x - mPos.x;
@@ -149,7 +150,7 @@ export function moveMobToward(
   const newX = mPos.x + nx;
   const newZ = mPos.z + nz;
 
-  if (isInSafeZone(newX, newZ)) return false;
+  if (!allowSafeZone && isInSafeZone(newX, newZ)) return false;
 
   let moved = false;
   if (!isBlocked(newX, newZ, colliders, radius)) {
@@ -158,23 +159,23 @@ export function moveMobToward(
     moved = true;
   } else {
     // Try axis slides
-    if (!isBlocked(mPos.x + nx, mPos.z, colliders, radius) && !isInSafeZone(mPos.x + nx, mPos.z)) {
+    if (!isBlocked(mPos.x + nx, mPos.z, colliders, radius) && (allowSafeZone || !isInSafeZone(mPos.x + nx, mPos.z))) {
       mPos.x += nx;
       moved = true;
-    } else if (!isBlocked(mPos.x, mPos.z + nz, colliders, radius) && !isInSafeZone(mPos.x, mPos.z + nz)) {
+    } else if (!isBlocked(mPos.x, mPos.z + nz, colliders, radius) && (allowSafeZone || !isInSafeZone(mPos.x, mPos.z + nz))) {
       mPos.z += nz;
       moved = true;
     } else {
       // Perpendicular slide to steer around doorways & pillars smoothly
       const px = (-dz / d) * step * 0.85;
       const pz = (dx / d) * step * 0.85;
-      if (!isBlocked(mPos.x + px, mPos.z + pz, colliders, radius) && !isInSafeZone(mPos.x + px, mPos.z + pz)) {
+      if (!isBlocked(mPos.x + px, mPos.z + pz, colliders, radius) && (allowSafeZone || !isInSafeZone(mPos.x + px, mPos.z + pz))) {
         mPos.x += px;
         mPos.z += pz;
         moved = true;
       } else if (
         !isBlocked(mPos.x - px, mPos.z - pz, colliders, radius) &&
-        !isInSafeZone(mPos.x - px, mPos.z - pz)
+        (allowSafeZone || !isInSafeZone(mPos.x - px, mPos.z - pz))
       ) {
         mPos.x -= px;
         mPos.z -= pz;
