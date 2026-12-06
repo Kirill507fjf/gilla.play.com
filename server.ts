@@ -345,8 +345,56 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    // HMR is disabled in AI Studio: serve /@vite/client with style helpers only
+    // and no HMR WebSocket so clients never throw WebSocket connection errors.
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(`
+const sheets = new Map();
+export function createHotContext() {
+  return {
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function updateStyle(id, content) {
+  let style = sheets.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheets.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheets.get(id);
+  if (style) {
+    style.remove();
+    sheets.delete(id);
+  }
+}
+export function injectQuery(url) {
+  return url;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

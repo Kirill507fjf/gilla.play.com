@@ -42,18 +42,25 @@ npm run dev
 
 Для работы **WebXR (VR)** и **микрофона** на Meta Quest / мобильных браузерах требуется **HTTPS**.
 
-### 1. Загрузка кода на GitHub
+### 1. Загрузка кода на GitHub (без ошибки 404)
+
+Откройте терминал в распакованной папке проекта и выполните:
 
 ```bash
 git init
 git add .
 git commit -m "MONKEY VR: multiplayer, reactor, iron mine, quest VR"
 git branch -M main
-git remote add origin https://github.com/<ВАШ_ЛОГИН>/<НАЗВАНИЕ_РЕПОЗИТОРИЯ>.git
+git remote add origin https://github.com/Kirill507fjf/-_-.ru.git
 git push -u origin main
 ```
 
-### 2. Публикация
+### 2. Публикация без ошибки 404
 
+- **GitHub Pages (одиночная игра + WebXR VR для Meta Quest 2 / 3 / 3S)**:
+  1. На GitHub откройте **Settings → Pages**.
+  2. В пункте **Build and deployment → Source** выберите **GitHub Actions** (не «Deploy from a branch», иначе на корневом `index.html` будет 404!).
+  3. Дождитесь зелёной галочки во вкладке **Actions** (workflow сам соберёт `dist`, создаст `404.html` и `.nojekyll`).
+  4. Откройте полученную `https://` ссылку в **Meta Quest Browser** или обычном браузере.
+  - Если загружаете файлы вручную через сайт GitHub без Actions: сначала выполните `npm install && npm run build` и загрузите **содержимое папки `dist/`** (`index.html`, `404.html`, `.nojekyll` и папку `assets/`).
 - **Для полной игры с мультиплеером и голосом** задеплойте репозиторий на любой Node.js-хостинг с HTTPS и WebSocket (например, Render, Railway, Fly.io или Cloud Run) со стартовой командой `npm run build && npm start`.
-- **Для одиночной игры и VR через GitHub Pages**: включите **Settings → Pages → GitHub Actions** (workflow `.github/workflows/deploy.yml` уже настроен) и откройте полученную `https://` ссылку в **Meta Quest Browser**.

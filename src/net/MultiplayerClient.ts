@@ -51,9 +51,17 @@ export class MultiplayerClient {
       return Promise.resolve(this.ws);
     }
     return new Promise((resolve, reject) => {
+      let settled = false;
       try {
         const ws = new WebSocket(this.getWsUrl());
         const timeout = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
           reject(new Error('Сервер не отвечает (для онлайн-комнат запустите Node.js сервер)'));
         }, 4000);
 
@@ -63,7 +71,10 @@ export class MultiplayerClient {
           this.connected = true;
           this.errorMsg = null;
           this.emitSnapshot();
-          resolve(ws);
+          if (!settled) {
+            settled = true;
+            resolve(ws);
+          }
         };
 
         ws.onmessage = (ev) => {
@@ -71,20 +82,31 @@ export class MultiplayerClient {
         };
 
         ws.onclose = () => {
+          clearTimeout(timeout);
           this.connected = false;
           this.ws = null;
           this.cleanupAllPeers();
           this.emitSnapshot();
+          if (!settled) {
+            settled = true;
+            reject(new Error('Онлайн-сервер недоступен (работает локальный режим)'));
+          }
         };
 
         ws.onerror = () => {
           clearTimeout(timeout);
           this.errorMsg = 'Онлайн-сервер недоступен (работает локальный режим)';
           this.emitSnapshot();
-          reject(new Error(this.errorMsg));
+          if (!settled) {
+            settled = true;
+            reject(new Error(this.errorMsg));
+          }
         };
       } catch (e) {
-        reject(e);
+        if (!settled) {
+          settled = true;
+          reject(e);
+        }
       }
     });
   }
